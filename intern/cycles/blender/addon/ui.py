@@ -1239,11 +1239,29 @@ class CYCLES_CAMERA_PT_dof_aperture(CyclesButtonsPanel, Panel):
         layout.active = dof.use_dof
         flow = layout.grid_flow(row_major=True, columns=0, even_columns=True, even_rows=False, align=False)
 
+        ccam = cam.cycles
+
         col = flow.column()
         col.prop(dof, "aperture_fstop")
         col.prop(dof, "aperture_blades")
+        sub = col.column()
+        sub.active = dof.aperture_blades >= 3
+        sub.prop(ccam, "bokeh_roundness", text="Roundness")
         col.prop(dof, "aperture_rotation")
         col.prop(dof, "aperture_ratio")
+
+        # Albos bokeh
+        col.separator()
+        col.prop(ccam, "spherical_aberration")
+        col.prop(ccam, "bokeh_edge")
+        sub = col.column()
+        sub.active = ccam.bokeh_edge > 0.0
+        sub.prop(ccam, "edge_tint")
+
+        col.separator()
+        col.prop(ccam, "optical_vignetting")
+        col.prop(ccam, "vignette_scale")
+        col.prop(ccam, "bokeh_swirl")
 
 
 class CYCLES_CAMERA_PT_lens_custom_parameters(CyclesButtonsPanel, Panel):

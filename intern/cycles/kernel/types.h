@@ -1246,6 +1246,49 @@ struct KernelCamera {
   float rolling_shutter_duration;
 
   int motion_position;
+
+  /* Albos bokeh. Everything here is precomputed on the host in Camera::update()
+   * so the kernel does as little as possible per camera ray. Plain floats only
+   * (float3 is 16-byte aligned in Cycles), and the block must stay a multiple of
+   * four fields so KernelCamera remains a multiple of 16 bytes. */
+
+  /* Spherical aberration, as a remap of the normalized aperture radius q.
+   * Bright rim (SA > 1): q' = q^sa_exponent, sa_exponent = 2 / (SA + 1).
+   * Dark rim (SA < 1):   u = q^2, u' = 1 - (1 - u)^sa_soft, q' = sqrt(u').
+   * 1.0 means that branch is off. */
+  float bokeh_sa_exponent;
+  float bokeh_sa_soft;
+
+  /* Bokeh Roundness: Reuleaux-rounded polygon. bokeh_rounded is 1 when the
+   * rounded sampler is active. Rs(phi) = cc*cos(phi) + sqrt(rho^2 - cc^2 sin^2(phi))
+   * within a sector. inv_mean_rs2 = pi / area normalizes the sample weight. */
+  float bokeh_rounded;
+  float bokeh_cc;
+  float bokeh_rho;
+  float bokeh_inv_mean_rs2;
+
+  /* Bokeh Edge + Edge Tint, per channel:
+   * weight = (1 + kt * q^edge_exp) * inv_den, exposure-normalized. */
+  float bokeh_edge_exp;
+  float bokeh_edge_kt_r, bokeh_edge_kt_g, bokeh_edge_kt_b;
+  float bokeh_edge_inv_den_r, bokeh_edge_inv_den_g, bokeh_edge_inv_den_b;
+
+  /* Aperture ratio, split across both axes so the overall blur stays put. */
+  float bokeh_ratio_x;
+  float bokeh_ratio_y;
+
+  /* Optical vignetting: one barrel opening of radius vig_radius, sliding
+   * off-axis by vig_strength * (distance from axis / half frame diagonal).
+   * vig_gain compensates the uniform on-axis crop when the opening is narrower
+   * than the aperture. inv_half_diag is in camera tan-plane units. */
+  float bokeh_vig_strength;
+  float bokeh_vig_radius;
+  float bokeh_vig_gain;
+  float bokeh_inv_half_diag;
+
+  /* Bokeh Swirl: off-axis radial compression of the pupil. */
+  float bokeh_swirl;
+  /* The block above is 20 floats (80 bytes); keep it a multiple of 4. */
 };
 static_assert_align(KernelCamera, 16);
 

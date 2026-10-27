@@ -77,6 +77,15 @@ class Camera : public Node {
   NODE_SOCKET_API(uint, blades)
   NODE_SOCKET_API(float, bladesrotation)
 
+  /* Albos bokeh */
+  NODE_SOCKET_API(float, spherical_aberration)
+  NODE_SOCKET_API(float, bokeh_roundness)
+  NODE_SOCKET_API(float, bokeh_edge)
+  NODE_SOCKET_API(float3, bokeh_edge_tint)
+  NODE_SOCKET_API(float, optical_vignetting)
+  NODE_SOCKET_API(float, vignette_scale)
+  NODE_SOCKET_API(float, bokeh_swirl)
+
   /* type */
   NODE_SOCKET_API(CameraType, camera_type)
   NODE_SOCKET_API(float, fov)

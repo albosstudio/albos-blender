@@ -65,6 +65,15 @@ class BlenderCamera {
 
   float aperture_ratio = 1.0f;
 
+  /* Albos bokeh */
+  float spherical_aberration = 1.0f;
+  float bokeh_roundness = 0.0f;
+  float bokeh_edge = 0.0f;
+  float3 bokeh_edge_tint = one_float3();
+  float optical_vignetting = 0.0f;
+  float vignette_scale = 1.0f;
+  float bokeh_swirl = 0.0f;
+
   PanoramaType panorama_type = PANORAMA_EQUIRECTANGULAR;
   float fisheye_fov = M_PI_F;
   float fisheye_lens = 10.5f;
@@ -301,9 +310,21 @@ static void blender_camera_from_object(BlenderCamera *bcam,
       bcam->aperturerotation = b_camera.dof.aperture_rotation;
       bcam->focaldistance = blender_camera_focal_distance(b_engine, b_ob, b_camera, bcam);
       bcam->aperture_ratio = b_camera.dof.aperture_ratio;
+
+      /* Albos bokeh settings live in the Cycles camera PropertyGroup. */
+      blender::PointerRNA camera_rna_ptr = RNA_id_pointer_create(&b_camera.id);
+      blender::PointerRNA ccamera = RNA_pointer_get(&camera_rna_ptr, "cycles");
+      bcam->spherical_aberration = get_float(ccamera, "spherical_aberration");
+      bcam->bokeh_roundness = get_float(ccamera, "bokeh_roundness");
+      bcam->bokeh_edge = get_float(ccamera, "bokeh_edge");
+      bcam->bokeh_edge_tint = get_float3(ccamera, "edge_tint");
+      bcam->optical_vignetting = get_float(ccamera, "optical_vignetting");
+      bcam->vignette_scale = get_float(ccamera, "vignette_scale");
+      bcam->bokeh_swirl = get_float(ccamera, "bokeh_swirl");
     }
     else {
-      /* DOF is turned of for the camera. */
+      /* DOF is turned of for the camera. The bokeh settings keep their
+       * defaults, which are all no-ops. */
       bcam->aperturesize = 0.0f;
       bcam->apertureblades = 0;
       bcam->aperturerotation = 0.0f;
@@ -676,6 +697,13 @@ static void blender_camera_sync(Camera *cam,
   cam->set_aperturesize(bcam->aperturesize);
   cam->set_blades(bcam->apertureblades);
   cam->set_bladesrotation(bcam->aperturerotation);
+  cam->set_spherical_aberration(bcam->spherical_aberration);
+  cam->set_bokeh_roundness(bcam->bokeh_roundness);
+  cam->set_bokeh_edge(bcam->bokeh_edge);
+  cam->set_bokeh_edge_tint(bcam->bokeh_edge_tint);
+  cam->set_optical_vignetting(bcam->optical_vignetting);
+  cam->set_vignette_scale(bcam->vignette_scale);
+  cam->set_bokeh_swirl(bcam->bokeh_swirl);
 
   /* transform */
   cam->set_matrix(blender_camera_matrix(bcam->matrix, bcam->type, bcam->panorama_type));

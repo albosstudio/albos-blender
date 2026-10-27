@@ -10,6 +10,7 @@ from bpy.props import (
     CollectionProperty,
     EnumProperty,
     FloatProperty,
+    FloatVectorProperty,
     IntProperty,
     PointerProperty,
     StringProperty,
@@ -1167,6 +1168,83 @@ class CyclesCustomCameraSettings(bpy.types.PropertyGroup):
         del bpy.types.Camera.cycles_custom
 
 
+class CyclesCameraSettings(bpy.types.PropertyGroup):
+    """Albos bokeh controls, read by intern/cycles/blender/camera.cpp."""
+
+    spherical_aberration: FloatProperty(
+        name="Spherical Aberration",
+        description="Shapes the brightness inside out-of-focus highlights. 1 is a flat disc. "
+        "Above 1 pushes light to the rim: 2 to 3 a soft edge glow, 10 and up a hard "
+        "soap-bubble ring. Below 1 does the opposite: a bright centre fading to a dark "
+        "edge. Exposure stays constant and it adds no render noise",
+        min=0.0, max=50.0,
+        soft_max=10.0,
+        default=1.0,
+    )
+    bokeh_roundness: FloatProperty(
+        name="Bokeh Roundness",
+        description="Bends the flat sides of the aperture blades outward into arcs. "
+        "0 keeps straight-sided blades, 1 is a perfect circle. "
+        "Has no effect with fewer than 3 blades",
+        min=0.0, max=1.0,
+        default=0.0,
+        subtype='FACTOR',
+    )
+    bokeh_edge: FloatProperty(
+        name="Bokeh Edge",
+        description="Adds a bright rim to out-of-focus highlights while keeping their centre "
+        "lit. Low values give a broad glow, high values a thin bright ring. "
+        "Exposure stays constant",
+        min=0.0, max=50.0,
+        soft_max=10.0,
+        default=0.0,
+    )
+    edge_tint: FloatVectorProperty(
+        name="Edge Tint",
+        description="Colour of the Bokeh Edge rim. Normalized per channel, so a coloured "
+        "rim does not shift the overall colour of the image",
+        subtype='COLOR',
+        size=3,
+        min=0.0, soft_max=1.0,
+        default=(1.0, 1.0, 1.0),
+    )
+    optical_vignetting: FloatProperty(
+        name="Optical Vignetting",
+        description="Cat-eye bokeh. The lens barrel crops highlights toward the frame edges "
+        "into crescents and darkens the corners. 0 is off",
+        min=0.0, max=20.0,
+        soft_max=4.0,
+        default=0.0,
+    )
+    vignette_scale: FloatProperty(
+        name="Vignette Scale",
+        description="Size of the lens barrel opening relative to the aperture. Below 1 it "
+        "crops the bokeh everywhere, above 1 vignetting starts further toward the edges. "
+        "Changes shape, not exposure",
+        min=0.1, max=3.0,
+        default=1.0,
+    )
+    bokeh_swirl: FloatProperty(
+        name="Bokeh Swirl",
+        description="Petzval-style swirl. Highlights stretch around the frame centre toward "
+        "the edges instead of being cropped. 0 is off",
+        min=0.0, max=2.0,
+        default=0.0,
+    )
+
+    @classmethod
+    def register(cls):
+        bpy.types.Camera.cycles = PointerProperty(
+            name="Cycles Camera Settings",
+            description="Cycles camera settings",
+            type=cls,
+        )
+
+    @classmethod
+    def unregister(cls):
+        del bpy.types.Camera.cycles
+
+
 class CyclesMaterialSettings(bpy.types.PropertyGroup):
     __slots__ = ()
 
@@ -2030,6 +2108,7 @@ class CyclesView3DShadingSettings(bpy.types.PropertyGroup):
 def register():
     bpy.utils.register_class(CyclesRenderSettings)
     bpy.utils.register_class(CyclesCustomCameraSettings)
+    bpy.utils.register_class(CyclesCameraSettings)
     bpy.utils.register_class(CyclesMaterialSettings)
     bpy.utils.register_class(CyclesLightSettings)
     bpy.utils.register_class(CyclesWorldSettings)
@@ -2051,6 +2130,7 @@ def register():
 def unregister():
     bpy.utils.unregister_class(CyclesRenderSettings)
     bpy.utils.unregister_class(CyclesCustomCameraSettings)
+    bpy.utils.unregister_class(CyclesCameraSettings)
     bpy.utils.unregister_class(CyclesMaterialSettings)
     bpy.utils.unregister_class(CyclesLightSettings)
     bpy.utils.unregister_class(CyclesWorldSettings)

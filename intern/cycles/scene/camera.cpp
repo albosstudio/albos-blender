@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0 */
 
 #include <algorithm>
+#include <cmath>
 
 #include "scene/camera.h"
 #include "scene/mesh.h"
@@ -71,6 +72,15 @@ NODE_DEFINE(Camera)
   SOCKET_FLOAT(focaldistance, "Focal Distance", 10.0f);
   SOCKET_UINT(blades, "Blades", 0);
   SOCKET_FLOAT(bladesrotation, "Blades Rotation", 0.0f);
+
+  /* Albos bokeh */
+  SOCKET_FLOAT(spherical_aberration, "Spherical Aberration", 1.0f);
+  SOCKET_FLOAT(bokeh_roundness, "Bokeh Roundness", 0.0f);
+  SOCKET_FLOAT(bokeh_edge, "Bokeh Edge", 0.0f);
+  SOCKET_COLOR(bokeh_edge_tint, "Bokeh Edge Tint", one_float3());
+  SOCKET_FLOAT(optical_vignetting, "Optical Vignetting", 0.0f);
+  SOCKET_FLOAT(vignette_scale, "Vignette Scale", 1.0f);
+  SOCKET_FLOAT(bokeh_swirl, "Bokeh Swirl", 0.0f);
 
   SOCKET_TRANSFORM(matrix, "Matrix", transform_identity());
   SOCKET_TRANSFORM_ARRAY(motion, "Motion", array<Transform>());
@@ -426,6 +436,113 @@ void Camera::update(Scene *scene)
   kcam->blades = (blades < 3) ? 0.0f : blades;
   kcam->bladesrotation = bladesrotation;
 
+  /* Albos bokeh. Every per-camera constant the kernel needs is computed here once,
+   * so the per-ray code in kernel/camera/camera.h stays cheap. */
+  {
+    /* Spherical aberration. Above 1 brightens the rim, below 1 darkens it. */
+    const float sa = clamp(spherical_aberration, 0.0f, 50.0f);
+    /* Dark-rim profile is (k+1)(1-q^2)^k with k = 3 at SA 0: the rim falls to
+     * black and the centre is 4x the average brightness. */
+    const float soft_k = (sa < 1.0f) ? 3.0f * (1.0f - sa) : 0.0f;
+    kcam->bokeh_sa_exponent = (sa > 1.0f) ? 2.0f / (sa + 1.0f) : 1.0f;
+    kcam->bokeh_sa_soft = 1.0f / (soft_k + 1.0f);
+
+    /* Bokeh Roundness: Reuleaux arcs replacing the polygon's flat sides.
+     * 0 keeps Blender's straight-sided blades, 1 is the circumscribed circle. */
+    const float roundness = clamp(bokeh_roundness, 0.0f, 1.0f);
+    kcam->bokeh_rounded = 0.0f;
+    kcam->bokeh_cc = 0.0f;
+    kcam->bokeh_rho = 1.0f;
+    kcam->bokeh_inv_mean_rs2 = 1.0f;
+    if (kcam->blades != 0.0f) {
+      if (roundness >= 0.999f) {
+        kcam->blades = 0.0f; /* fully round: just a circle */
+      }
+      else if (roundness > 0.001f) {
+        const float n = kcam->blades;
+        const float half_sector = M_PI_F / n;
+        const float cos_hs = cosf(half_sector);
+        const float sin_hs = sinf(half_sector);
+        /* Arc bulging s past the flat side; its radius and centre offset. */
+        const float s = roundness * (1.0f - cos_hs);
+        const float rho = (s * s + sin_hs * sin_hs) / (2.0f * s);
+        const float cc = cos_hs + s - rho;
+        /* Area = polygon + N circular segments. At roundness 1 this is pi. */
+        const float theta = 2.0f * asinf(min(sin_hs / rho, 1.0f));
+        const float area = 0.5f * n * sinf(2.0f * half_sector) +
+                           n * 0.5f * rho * rho * (theta - sinf(theta));
+        kcam->bokeh_rounded = 1.0f;
+        kcam->bokeh_cc = cc;
+        kcam->bokeh_rho = rho;
+        kcam->bokeh_inv_mean_rs2 = M_PI_F / area;
+      }
+    }
+
+    /* Bokeh Edge + Edge Tint. Rim gradient q^(b-1) with amplitude k, added on
+     * top of the disc. M is the gradient's mean under the spherical aberration
+     * profile, so dividing by (1 + k*tint*M) keeps every channel's mean at
+     * exactly 1: no exposure change and no colour cast. */
+    const float be = clamp(bokeh_edge, 0.0f, 50.0f);
+    const float b = 1.0f + (499.0f / 50.0f) * be;
+    const float k = 3.0f * be;
+    float mean_edge;
+    if (sa > 1.0f) {
+      mean_edge = (sa + 1.0f) / (sa + b);
+    }
+    else {
+      /* E[q^(b-1)] under (k+1)(1-u)^k, u = q^2: (k+1) * Beta((b+1)/2, k+1). */
+      const double x = 0.5 * (double(b) + 1.0);
+      const double y = double(soft_k) + 1.0;
+      mean_edge = float(y * std::exp(std::lgamma(x) + std::lgamma(y) - std::lgamma(x + y)));
+    }
+    const float3 tint = max(bokeh_edge_tint, zero_float3());
+    kcam->bokeh_edge_exp = b - 1.0f;
+    kcam->bokeh_edge_kt_r = k * tint.x;
+    kcam->bokeh_edge_kt_g = k * tint.y;
+    kcam->bokeh_edge_kt_b = k * tint.z;
+    kcam->bokeh_edge_inv_den_r = 1.0f / (1.0f + k * tint.x * mean_edge);
+    kcam->bokeh_edge_inv_den_g = 1.0f / (1.0f + k * tint.y * mean_edge);
+    kcam->bokeh_edge_inv_den_b = 1.0f / (1.0f + k * tint.z * mean_edge);
+
+    /* Ratio, split across both axes: ratio 2 -> y x1.5, x x0.75. Unlike
+     * Blender's x-only squeeze this keeps the overall amount of blur steady. */
+    const float ratio = max(aperture_ratio, 1e-3f);
+    kcam->bokeh_ratio_x = 0.5f * (1.0f + 1.0f / ratio);
+    kcam->bokeh_ratio_y = 0.5f * (1.0f + ratio);
+
+    /* Optical vignetting. A barrel opening narrower than the aperture also crops
+     * on-axis; that part is a uniform stop-down, so it is compensated and only
+     * the off-axis falloff darkens the image. */
+    const float vig_radius = max(vignette_scale, 0.01f);
+    const float vig_inner = min(vig_radius, 1.0f);
+    kcam->bokeh_vig_strength = max(optical_vignetting, 0.0f);
+    kcam->bokeh_vig_radius = vig_radius;
+    kcam->bokeh_vig_gain = 1.0f / (vig_inner * vig_inner);
+
+    /* Half diagonal of the camera frame on the camera's tan plane, for
+     * normalizing the off-axis distance (frame corner = 1). Measured on the
+     * camera frame itself, which in viewport camera view is only part of the
+     * viewplane, so viewport and final render vignette identically. */
+    kcam->bokeh_inv_half_diag = 0.0f;
+    if (camera_type == CAMERA_PERSPECTIVE) {
+      const float vw = viewplane.right - viewplane.left;
+      const float vh = viewplane.top - viewplane.bottom;
+      const float fl = viewplane.left + viewport_camera_border.left * vw;
+      const float fr = viewplane.left + viewport_camera_border.right * vw;
+      const float fb = viewplane.bottom + viewport_camera_border.bottom * vh;
+      const float ft = viewplane.bottom + viewport_camera_border.top * vh;
+      const float3 corner = transform_perspective(&screentocamera, make_float3(fl, fb, 0.0f));
+      const float3 centre = transform_perspective(
+          &screentocamera, make_float3(0.5f * (fl + fr), 0.5f * (fb + ft), 0.0f));
+      const float2 t_corner = make_float2(corner.x, corner.y) / corner.z;
+      const float2 t_centre = make_float2(centre.x, centre.y) / centre.z;
+      const float half_diag = len(t_corner - t_centre);
+      kcam->bokeh_inv_half_diag = (half_diag > 0.0f) ? 1.0f / half_diag : 0.0f;
+    }
+
+    kcam->bokeh_swirl = max(bokeh_swirl, 0.0f);
+  }
+
   /* motion blur */
   kcam->shuttertime = (need_motion == Scene::MOTION_BLUR) ? shuttertime : -1.0f;
   kcam->motion_position = motion_position;
@@ -650,8 +767,13 @@ BoundBox Camera::viewplane_bounds_get()
    * checks we need in a more clear and smart fashion? */
   BoundBox bounds = BoundBox::empty;
 
-  const float max_aperture_size = aperture_ratio < 1.0f ? aperturesize / aperture_ratio :
-                                                          aperturesize;
+  /* Albos bokeh splits the ratio across both axes (see Camera::update), so the
+   * aperture extends to aperturesize times the larger of the two scales. Swirl
+   * and vignetting only ever shrink it, and spherical aberration keeps every
+   * sample inside the shape. */
+  const float bound_ratio = max(aperture_ratio, 1e-3f);
+  const float max_aperture_size = aperturesize * max(0.5f * (1.0f + 1.0f / bound_ratio),
+                                                     0.5f * (1.0f + bound_ratio));
 
   if (camera_type == CAMERA_PANORAMA || camera_type == CAMERA_CUSTOM) {
     const float extend = max_aperture_size + nearclip;
