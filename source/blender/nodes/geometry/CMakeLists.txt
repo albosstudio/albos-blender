@@ -220,6 +220,7 @@ set(SRC
   nodes/node_geo_proximity.cc
   nodes/node_geo_raycast.cc
   nodes/node_geo_realize_instances.cc
+  nodes/node_geo_remesh.cc
   nodes/node_geo_remove_attribute.cc
   nodes/node_geo_rename_attribute.cc
   nodes/node_geo_repeat.cc

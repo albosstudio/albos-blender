@@ -7,6 +7,8 @@
  */
 
 #define DNA_DEPRECATED_ALLOW
+/* Define macros in `DNA_genfile.h`. */
+#define DNA_GENFILE_VERSIONING_MACROS
 
 #include "NOD_geometry_nodes_srna.hh"
 
@@ -14,6 +16,7 @@
 #include "DNA_brush_types.h"
 #include "DNA_camera_types.h"
 #include "DNA_curve_types.h"
+#include "DNA_genfile.h"
 #include "DNA_mesh_types.h"
 #include "DNA_modifier_types.h"
 #include "DNA_node_tree_interface_types.h"
@@ -543,8 +546,25 @@ static void version_solid_color_width_height_defaults(Main &bmain)
   }
 }
 
-void blo_do_versions_520(FileData * /*fd*/, Library * /*lib*/, Main *bmain)
+void blo_do_versions_520(FileData *fd, Library * /*lib*/, Main *bmain)
 {
+  /* Albos build: Remesh modifier Triangle mode settings. Checked by struct member rather than by
+   * version number, so files saved by any official Blender get the defaults. */
+  if (!DNA_struct_member_exists(fd->filesdna, "RemeshModifierData", "float", "edge_length")) {
+    for (Object &object : bmain->objects) {
+      for (ModifierData &md : object.modifiers) {
+        if (md.type == eModifierType_Remesh) {
+          RemeshModifierData *rmd = reinterpret_cast<RemeshModifierData *>(&md);
+          rmd->edge_length = 0.1f;
+          rmd->iterations = 10;
+          rmd->smoothing = 1.0f;
+          rmd->sharp_angle = 0.5235988f;
+          rmd->flag |= MOD_REMESH_KEEP_SHARP;
+        }
+      }
+    }
+  }
+
   if (!MAIN_VERSION_FILE_ATLEAST(bmain, 502, 1)) {
     for (Scene &scene : bmain->scenes) {
       scene.r.mode |= R_SAVE_OUTPUT;

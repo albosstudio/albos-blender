@@ -30,10 +30,12 @@
 #include "MOD_modifiertypes.hh"
 #include "MOD_ui_common.hh"
 
+#include "GEO_mesh_remesh_triangle.hh"
 #include "GEO_randomize.hh"
 
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 #ifdef WITH_MOD_REMESH
 #  include "BLI_math_vector.h"
@@ -130,6 +132,25 @@ static Mesh *modify_mesh(ModifierData *md, const ModifierEvalContext *ctx, Mesh 
   RemeshModifierData *rmd = (RemeshModifierData *)md;
   Mesh *result;
 
+  if (rmd->mode == MOD_REMESH_TRIANGLE) {
+    geometry::TriangleRemeshParams params;
+    params.edge_length = rmd->edge_length;
+    params.iterations = rmd->iterations;
+    params.smoothing = rmd->smoothing;
+    params.keep_sharp = (rmd->flag & MOD_REMESH_KEEP_SHARP) != 0;
+    params.sharp_angle = rmd->sharp_angle;
+    std::string error;
+    result = geometry::mesh_remesh_triangle(*mesh, params, error);
+    if (result == nullptr) {
+      BKE_modifier_set_error(ctx->object, md, "%s", error.c_str());
+      return mesh;
+    }
+    /* Keep the creases the remesher marked sharp. */
+    bke::mesh_smooth_set(*result, rmd->flag & MOD_REMESH_SMOOTH_SHADING, true);
+    geometry::debug_randomize_mesh_order(result);
+    return result;
+  }
+
   if (rmd->mode == MOD_REMESH_VOXEL) {
     /* OpenVDB modes. */
     if (rmd->voxel_size == 0.0f) {
@@ -170,7 +191,8 @@ static Mesh *modify_mesh(ModifierData *md, const ModifierEvalContext *ctx, Mesh 
         mode = DUALCON_SHARP_FEATURES;
         break;
       case MOD_REMESH_VOXEL:
-        /* Should have been processed before as an OpenVDB operation. */
+      case MOD_REMESH_TRIANGLE:
+        /* Should have been processed before. */
         BLI_assert(false);
         break;
     }
@@ -229,7 +251,16 @@ static void panel_draw(const bContext * /*C*/, Panel *panel)
   layout.use_property_split_set(true);
 
   ui::Layout &col = layout.column(false);
-  if (mode == MOD_REMESH_VOXEL) {
+  if (mode == MOD_REMESH_TRIANGLE) {
+    col.prop(ptr, "edge_length", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    col.prop(ptr, "iterations", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    col.prop(ptr, "smoothing", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    layout.prop(ptr, "use_keep_sharp", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    ui::Layout &row = layout.row(false);
+    row.active_set(RNA_boolean_get(ptr, "use_keep_sharp"));
+    row.prop(ptr, "sharp_angle", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+  }
+  else if (mode == MOD_REMESH_VOXEL) {
     col.prop(ptr, "voxel_size", UI_ITEM_NONE, std::nullopt, ICON_NONE);
     col.prop(ptr, "adaptivity", UI_ITEM_NONE, std::nullopt, ICON_NONE);
   }

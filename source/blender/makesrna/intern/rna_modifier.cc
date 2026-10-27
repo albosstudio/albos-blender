@@ -6600,6 +6600,12 @@ static void rna_def_modifier_remesh(BlenderRNA *brna)
        0,
        "Voxel",
        "Output a mesh corresponding to the volume of the original mesh"},
+      {MOD_REMESH_TRIANGLE,
+       "TRIANGLE",
+       0,
+       "Triangle",
+       "Rebuild the surface with evenly sized, near-equilateral triangles that follow the "
+       "original shape"},
       {0, nullptr, 0, nullptr, nullptr},
   };
 
@@ -6689,6 +6695,53 @@ static void rna_def_modifier_remesh(BlenderRNA *brna)
   RNA_def_property_boolean_sdna(prop, nullptr, "flag", MOD_REMESH_SMOOTH_SHADING);
   RNA_def_property_ui_text(
       prop, "Smooth Shading", "Output faces with smooth shading rather than flat shaded");
+  RNA_def_property_update(prop, 0, "rna_Modifier_update");
+
+  /* Triangle mode. */
+  prop = RNA_def_property(srna, "edge_length", PROP_FLOAT, PROP_DISTANCE);
+  RNA_def_property_float_sdna(prop, nullptr, "edge_length");
+  RNA_def_property_range(prop, 0.0f, FLT_MAX);
+  RNA_def_property_ui_range(prop, 0.0001, 2, 0.1, 3);
+  RNA_def_property_ui_scale_type(prop, PROP_SCALE_LOG);
+  RNA_def_property_ui_text(prop,
+                           "Edge Length",
+                           "Target length of the triangle edges in object space. Lower values "
+                           "give more, smaller triangles");
+  RNA_def_property_update(prop, 0, "rna_Modifier_update");
+
+  prop = RNA_def_property(srna, "iterations", PROP_INT, PROP_NONE);
+  RNA_def_property_int_sdna(prop, nullptr, "iterations");
+  RNA_def_property_range(prop, 0, 100);
+  RNA_def_property_ui_range(prop, 1, 30, 1, -1);
+  RNA_def_property_ui_text(
+      prop,
+      "Iterations",
+      "Number of refinement passes. More passes give more even triangles but take longer");
+  RNA_def_property_update(prop, 0, "rna_Modifier_update");
+
+  prop = RNA_def_property(srna, "smoothing", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_float_sdna(prop, nullptr, "smoothing");
+  RNA_def_property_range(prop, 0.0f, 1.0f);
+  RNA_def_property_ui_text(prop,
+                           "Smoothing",
+                           "How strongly vertices are relaxed along the surface each pass. "
+                           "The surface itself is not smoothed");
+  RNA_def_property_update(prop, 0, "rna_Modifier_update");
+
+  prop = RNA_def_property(srna, "use_keep_sharp", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "flag", MOD_REMESH_KEEP_SHARP);
+  RNA_def_property_ui_text(prop,
+                           "Keep Sharp Edges",
+                           "Keep edges marked sharp and edges sharper than the Sharp Angle, "
+                           "so hard-surface shapes keep their creases and corners");
+  RNA_def_property_update(prop, 0, "rna_Modifier_update");
+
+  prop = RNA_def_property(srna, "sharp_angle", PROP_FLOAT, PROP_ANGLE);
+  RNA_def_property_float_sdna(prop, nullptr, "sharp_angle");
+  RNA_def_property_range(prop, 0.0f, DEG2RADF(180.0f));
+  RNA_def_property_ui_range(prop, DEG2RADF(1.0f), DEG2RADF(180.0f), 10, 1);
+  RNA_def_property_ui_text(
+      prop, "Sharp Angle", "Edges whose faces meet at a sharper angle than this are kept");
   RNA_def_property_update(prop, 0, "rna_Modifier_update");
 
   RNA_define_lib_overridable(false);

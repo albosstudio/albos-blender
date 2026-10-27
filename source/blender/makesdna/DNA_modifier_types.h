@@ -1839,6 +1839,8 @@ struct DynamicPaintModifierData {
 enum eRemeshModifierFlags : char {
   MOD_REMESH_FLOOD_FILL = (1 << 0),
   MOD_REMESH_SMOOTH_SHADING = (1 << 1),
+  /** Triangle mode: keep sharp edges. */
+  MOD_REMESH_KEEP_SHARP = (1 << 2),
 };
 ENUM_OPERATORS(eRemeshModifierFlags);
 
@@ -1851,6 +1853,8 @@ enum eRemeshModifierMode : char {
   MOD_REMESH_SHARP_FEATURES = 2,
   /* Voxel remesh */
   MOD_REMESH_VOXEL = 3,
+  /* Isotropic triangle remesh (Albos build). */
+  MOD_REMESH_TRIANGLE = 4,
 };
 
 struct RemeshModifierData {
@@ -1867,13 +1871,20 @@ struct RemeshModifierData {
   /* octree depth */
   char depth = 4;
   /** #RemeshModifierFlags. */
-  eRemeshModifierFlags flag = MOD_REMESH_FLOOD_FILL;
+  eRemeshModifierFlags flag = MOD_REMESH_FLOOD_FILL | MOD_REMESH_KEEP_SHARP;
   eRemeshModifierMode mode = MOD_REMESH_VOXEL;
   char _pad = {};
 
   /* OpenVDB Voxel remesh properties. */
   float voxel_size = 0.1f;
   float adaptivity = 0.0f;
+
+  /* Triangle remesh properties. */
+  float edge_length = 0.1f;
+  int iterations = 10;
+  float smoothing = 1.0f;
+  /** Radians. */
+  float sharp_angle = 0.5235988f;
 };
 
 /** #SkinModifierData.symmetry_axes */

@@ -24,6 +24,7 @@ set(SRC
   intern/fit_curves.cc
   intern/foreach_geometry.cc
   intern/interpolate_curves.cc
+  intern/isotropic_remesh.cc
   intern/join_geometries.cc
   intern/merge_curves.cc
   intern/merge_layers.cc
@@ -37,6 +38,7 @@ set(SRC
   intern/mesh_primitive_grid.cc
   intern/mesh_primitive_line.cc
   intern/mesh_primitive_uv_sphere.cc
+  intern/mesh_remesh_triangle.cc
   intern/mesh_selection.cc
   intern/mesh_split_edges.cc
   intern/mesh_to_curve_convert.cc
@@ -84,6 +86,7 @@ set(SRC
   GEO_mesh_primitive_grid.hh
   GEO_mesh_primitive_line.hh
   GEO_mesh_primitive_uv_sphere.hh
+  GEO_mesh_remesh_triangle.hh
   GEO_mesh_selection.hh
   GEO_mesh_split_edges.hh
   GEO_mesh_to_curve.hh
@@ -129,6 +132,7 @@ set(SRC
   xpbd/GEO_xpbd_updater_gauss_seidel.hh
   xpbd/GEO_xpbd_updater_velocity.hh
 
+  intern/isotropic_remesh.hh
   intern/mesh_boolean_intern.hh
   intern/mesh_boolean_manifold.hh
 )
