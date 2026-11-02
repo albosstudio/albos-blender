@@ -17,6 +17,7 @@
 #include "kernel/geom/triangle.h"
 
 #include "kernel/integrator/guiding.h"
+#include "kernel/integrator/photon.h"
 #include "kernel/integrator/shadow_linking.h"
 #include "kernel/integrator/subsurface.h"
 #include "kernel/integrator/volume_stack.h"
@@ -143,6 +144,11 @@ ccl_device_forceinline void integrate_surface_emission(KernelGlobals kg,
     }
   }
 #endif
+
+  /* Photon caustics: light from an emissive mesh that sends photons is already in them. */
+  if (photon_path_skips_lamps(kg, state) && photon_mesh_light_emits(kg, sd->object, sd->flag)) {
+    return;
+  }
 
   /* Evaluate emissive closure. */
   const Spectrum L = surface_shader_emission(sd);
@@ -361,6 +367,16 @@ ccl_device
 
   kernel_assert(ls.pdf != 0.0f);
 
+  /* Photon caustics: lamp light reaching this point is already in the photons. */
+  if (photon_path_skips_lamps(kg, state, 1) &&
+      (photon_light_type_emits(kg, ls.type) ||
+       (ls.type == LIGHT_TRIANGLE &&
+        photon_mesh_light_emits(
+            kg, ls.object, kernel_data_fetch(shaders, ls.shader & SHADER_MASK).flags))))
+  {
+    return SHADER_EVAL_EMPTY;
+  }
+
   const bool is_transmission = dot(ls.D, sd->N) < 0.0f;
 
   if (ls.prim != PRIM_NONE && ls.prim == sd->prim && ls.object == sd->object) {
@@ -568,6 +584,13 @@ ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
     }
     mis_pdf = bsdf_pdf;
     unguided_bsdf_pdf = bsdf_pdf;
+  }
+
+  /* Dispersion: a path that refracted through a dispersive surface keeps its wavelength. */
+  if ((label & LABEL_TRANSMIT) && !(label & LABEL_TRANSPARENT) && sd->wavelength_pending > 0.0f &&
+      CLOSURE_IS_GLASS(sc->type))
+  {
+    INTEGRATOR_STATE_WRITE(state, path, wavelength) = sd->wavelength_pending;
   }
 
   if (label & LABEL_TRANSPARENT) {
@@ -783,6 +806,19 @@ ccl_device int integrate_surface(KernelGlobals kg,
     if (!(path_flag & PATH_RAY_SUBSURFACE) || ((sd.flag & SD_HAS_BSSRDF_BUMP)))
 #endif
     {
+      /* Dispersion: the path's wavelength, or a candidate in case it refracts here. Shaders
+       * without dispersion skip this entirely. */
+      sd.wavelength = INTEGRATOR_STATE(state, path, wavelength);
+      if (sd.wavelength == 0.0f &&
+          kernel_data_fetch(shaders, (sd.shader & SHADER_MASK)).use_dispersion)
+      {
+        RNGState rng_state;
+        path_state_rng_load(state, &rng_state);
+        sd.wavelength_candidate = ALBOS_WAVELENGTH_MIN +
+                                  (ALBOS_WAVELENGTH_MAX - ALBOS_WAVELENGTH_MIN) *
+                                      path_state_rng_1D(kg, &rng_state, PRNG_SURFACE_WAVELENGTH);
+      }
+
       /* Evaluate shader. */
       PROFILING_EVENT(PROFILING_SHADE_SURFACE_EVAL);
       surface_shader_eval<node_feature_mask>(
@@ -839,6 +875,48 @@ ccl_device int integrate_surface(KernelGlobals kg,
 #endif
     }
 
+    /* Photon caustics. A surface that casts caustics continues a caustic chain after a
+     * diffuse bounce off a receiver. A receiver gathers the photons around it. */
+    bool photon_gathered = false;
+    bool photon_in_chain = false;
+    if (kernel_data.integrator.use_photon_caustics) {
+      uint8_t photon_flags = INTEGRATOR_STATE(state, path, photon_flags);
+      if (photon_shader_casts_caustics(kg, sd.shader)) {
+        /* Keep the bounce count, drop the pending bit. */
+        photon_flags = (photon_flags & (PHOTON_PATH_PENDING | PHOTON_PATH_CHAIN)) ?
+                           uint8_t((photon_flags & ~uint8_t(PHOTON_PATH_PENDING)) |
+                                   PHOTON_PATH_CHAIN) :
+                           uint8_t(0);
+        photon_in_chain = (photon_flags != 0);
+      }
+      else {
+        photon_flags = 0;
+        photon_gathered = true;
+        const Spectrum L = photon_gather(kg, &sd);
+        if (!is_zero(L)) {
+          /* Not clamped: photon light is smooth, clamping would only cut bright caustics. */
+          const Spectrum contribution = INTEGRATOR_STATE(state, path, throughput) * L;
+          ccl_global float *buffer = film_pass_pixel_render_buffer(kg, state, render_buffer);
+          film_write_combined_pass(kg,
+                                   path_visibility,
+                                   INTEGRATOR_STATE(state, path, flag),
+                                   INTEGRATOR_STATE(state, path, sample),
+                                   contribution,
+                                   buffer);
+#ifdef __PASSES__
+          /* Caustics pass, for adjusting caustics separately in compositing. The shadow catcher
+           * copy of the path only writes the shadow catcher passes. */
+          if (kernel_data.film.pass_caustics != PASS_UNUSED &&
+              !(INTEGRATOR_STATE(state, path, flag) & PATH_RAY_SHADOW_CATCHER_PASS))
+          {
+            film_write_pass_spectrum(buffer + kernel_data.film.pass_caustics, contribution);
+          }
+#endif
+        }
+      }
+      INTEGRATOR_STATE_WRITE(state, path, photon_flags) = photon_flags;
+    }
+
     /* Load random number state. */
     RNGState rng_state;
     path_state_rng_load(state, &rng_state);
@@ -867,6 +945,21 @@ ccl_device int integrate_surface(KernelGlobals kg,
 
     PROFILING_EVENT(PROFILING_SHADE_SURFACE_INDIRECT_LIGHT);
     continue_path_label = integrate_surface_bsdf_bssrdf_bounce(kg, state, &sd, &rng_state);
+
+    /* Photon caustics: a diffuse reflection off a receiver may start a caustic chain. */
+    if (photon_gathered && (continue_path_label & LABEL_DIFFUSE) &&
+        (continue_path_label & LABEL_REFLECT))
+    {
+      INTEGRATOR_STATE_WRITE(state, path, photon_flags) = PHOTON_PATH_PENDING;
+    }
+    /* Count bounces through caustic-casting surfaces the way photons count them: transparent
+     * passes do not count. */
+    else if (photon_in_chain && continue_path_label != LABEL_NONE &&
+             !(continue_path_label & LABEL_TRANSPARENT))
+    {
+      INTEGRATOR_STATE_WRITE(state, path, photon_flags) = photon_path_flags_add_bounce(
+          INTEGRATOR_STATE(state, path, photon_flags));
+    }
 #ifdef __VOLUME__
   }
   else {

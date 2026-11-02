@@ -89,6 +89,12 @@ bool OptiXDeviceQueue::enqueue(DeviceKernel kernel,
     set_launch_param(offsetof(KernelParamsOptiX, shader_eval_offset), sizeof(int32_t), 3);
   }
 
+  if (kernel == DEVICE_KERNEL_PHOTON_TRACE) {
+    /* Albos build: photon count and pass index travel in the init kernel slots. */
+    set_launch_param(offsetof(KernelParamsOptiX, num_tiles), sizeof(int32_t), 3);
+    set_launch_param(offsetof(KernelParamsOptiX, max_tile_work_size), sizeof(int32_t), 4);
+  }
+
   if (kernel == DEVICE_KERNEL_INTEGRATOR_INIT_FROM_CAMERA) {
     set_launch_param(offsetof(KernelParamsOptiX, num_tiles), sizeof(int32_t), 1);
     set_launch_param(offsetof(KernelParamsOptiX, render_buffer), sizeof(device_ptr), 2);
@@ -186,6 +192,11 @@ bool OptiXDeviceQueue::enqueue(DeviceKernel kernel,
     case DEVICE_KERNEL_INTEGRATOR_INIT_FROM_CAMERA:
       pipeline = optix_device->pipelines[PIP_SHADE];
       sbt_params.raygenRecord = sbt_data_ptr + PG_RGEN_INIT_FROM_CAMERA * sizeof(SbtRecord);
+      break;
+
+    case DEVICE_KERNEL_PHOTON_TRACE:
+      pipeline = optix_device->pipelines[PIP_SHADE];
+      sbt_params.raygenRecord = sbt_data_ptr + PG_RGEN_PHOTON_TRACE * sizeof(SbtRecord);
       break;
 
     default:

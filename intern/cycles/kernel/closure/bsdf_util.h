@@ -7,12 +7,14 @@
 
 #pragma once
 
+#include "kernel/tables.h"
 #include "kernel/types.h"
 
 #include "kernel/util/colorspace.h"
 #include "kernel/util/lookup_table.h"
 
 #include "util/color.h"
+#include "util/math_fast.h"
 #include "util/types_spectrum.h"
 
 CCL_NAMESPACE_BEGIN
@@ -58,7 +60,7 @@ ccl_device float2 fresnel_dielectric_polarized(float cos_theta_i,
     /* Total internal reflection. */
     if (r_cos_phi) {
       /* The following code would compute the proper phase shift on TIR.
-       * However, for the current user of this computation (the iridescence code),
+       * However, for the current users of this computation,
        * this doesn't actually affect the result, so don't bother with the computation for now.
        *
        * `const float fac = sqrtf(1.0f - sqr(cosThetaI) - sqr(eta));`
@@ -443,132 +445,262 @@ ccl_device_inline Spectrum closure_layering_weight(const Spectrum layer_albedo,
   return weight * saturatef(1.0f - reduce_max(safe_divide_color(layer_albedo, weight)));
 }
 
-/* ******** Thin-film iridescence implementation ********
+/* ******** Thin film ********
  *
- * Based on "A Practical Extension to Microfacet Theory for the Modeling of Varying Iridescence"
- * by Laurent Belcour and Pascal Barla.
- * https://belcour.github.io/blog/research/publication/2017/05/01/brdf-thin-film.html.
- */
+ * Written for the Albos build; Cycles' original thin film (Belcour and Barla's three-channel
+ * Fourier approximation) is removed.
+ *
+ * A thin transparent coating reflects light at its top and at its bottom. The two reflections
+ * interfere: per wavelength they reinforce or cancel, depending on the extra distance the
+ * light travels inside the film. The interference is computed per wavelength and the
+ * resulting spectrum turned into a color, following LuxCoreRender's thin film coating, whose
+ * colors match OctaneRender:
+ * - two equally strong reflections, so each wavelength reflects cos^2(phase / 2) of the light,
+ * - the spectrum is turned into a color with the CIE 1931 color matching functions and
+ *   LuxCore's color system, which moves colors outside its gamut onto the gamut's edge instead
+ *   of clipping them. That keeps every band a clean, saturated hue,
+ * - the result is a tint: 0 nm changes nothing, thin films go through bronze, deep blue, sky
+ *   blue, gold, magenta, blue, green, then paler pinks and greens; very thick films fade back
+ *   to the plain material.
+ *
+ * Metals already reflect strongly, so the tint alone gives vivid colors. A dielectric (glass,
+ * plastic, the specular layer of any non-metal) reflects only about 4%, which would leave the
+ * colors almost invisible. There the film also brings its own reflection, as a real coating
+ * does: the tint is applied to whichever is stronger, the material's reflection or the film's
+ * (computed with the Fresnel equations for a film over an index-matched base). A higher film
+ * IOR reflects more, so it gives stronger colors: about 15% at 1.5, 36% at 2.0, 50% at 2.4.
+ * The light the film reflects is taken from the light that goes through, so glass shows the
+ * complementary colors in transmission.
+ *
+ * Thickness follows OctaneRender's Film Width (and LuxCore's thickness), which behaves like
+ * twice the physical thickness, so the same values give the same colors in all three.
+ *
+ * The color conversion (LUX_FILM_* below and thin_film_constrain) is ported from LuxCoreRender,
+ * slg/materials/thinfilmcoating.cpp and luxrays/core/color/color.cpp,
+ * Copyright 1998-2020 by the LuxCoreRender authors, Apache License 2.0. */
 
-/**
- * Evaluate the sensitivity functions for the Fourier-space spectral integration.
- */
-ccl_device_inline complex<float> iridescence_lookup_sensitivity_channel(KernelGlobals kg,
-                                                                        const int channel,
-                                                                        const float OPD)
+/* Octane-equivalent thickness to physical thickness. */
+#define THIN_FILM_THICKNESS_SCALE 2.0f
+/* Optical path difference (nm) around which the colors fade out: almost untouched below
+ * 500 nm thickness, faint at 1000 nm, gone by 2000 nm (at film IOR 1.5). */
+#define THIN_FILM_COHERENCE_LENGTH 6600.0f
+
+/* The spectrum is sampled at 64 evenly spaced wavenumbers (1 / wavelength) from 1/730 to
+ * 1/380 nm^-1, so the interference phase grows by the same step every sample and can be
+ * advanced with a rotation instead of a cosine per wavelength. Each entry is the CIE 1931 color
+ * matching functions at that sample, times wavelength^2 (the change of variable from
+ * wavelength to wavenumber), normalized so the Y column sums to 1. */
+#define THIN_FILM_WAVELENGTHS 64
+#define THIN_FILM_WAVENUMBER_START 1.379720169e-03f /* nm^-1, first sample (about 725 nm) */
+#define THIN_FILM_WAVENUMBER_STEP 1.971431146e-05f  /* nm^-1 */
+/* The table itself, thin_film_cmf, is in kernel/tables.h. */
+
+/* LuxCore's color system: these primaries with an equal-energy white, XYZ to RGB. */
+#define LUX_FILM_XR 0.63f
+#define LUX_FILM_YR 0.34f
+#define LUX_FILM_XG 0.31f
+#define LUX_FILM_YG 0.595f
+#define LUX_FILM_XB 0.155f
+#define LUX_FILM_YB 0.07f
+ccl_device_inline float3 thin_film_xyz_to_rgb(const float3 xyz)
 {
-  /* The LUT covers 0 to 60 um. */
-  const float x = M_2PI_F * OPD / 60000.0f;
-  const int size = THIN_FILM_TABLE_SIZE;
-  const int base = kernel_data.tables.thin_film_table;
-  return {lookup_table_read(kg, x, base + channel * size, size),
-          lookup_table_read(kg, x, base + (channel + 3) * size, size)};
+  return make_float3(2.868707590f * xyz.x - 1.423544264f * xyz.y - 0.445163326f * xyz.z,
+                     -1.132582322f * xyz.x + 2.095320624f * xyz.y + 0.037261698f * xyz.z,
+                     0.061924148f * xyz.x - 0.216627384f * xyz.y + 1.154703235f * xyz.z);
 }
 
-ccl_device_inline float iridescence_airy_summation_channel(KernelGlobals kg,
-                                                           const int channel,
-                                                           const float R12,
-                                                           const float R23,
-                                                           const float OPD,
-                                                           const complex<float> phasor)
+/* Closest point on the gamut edge from (x0, y0) to (x1, y1), to chromaticity (x, y). */
+ccl_device_inline void thin_film_project_edge(const float x0,
+                                              const float y0,
+                                              const float x1,
+                                              const float y1,
+                                              ccl_private float *x,
+                                              ccl_private float *y)
 {
-  const float T121 = 1.0f - R12;
-  const float R123 = R12 * R23;
-  const float r123 = sqrtf(R123);
-  const float Rs = sqr(T121) * R23 / (1.0f - R123);
-
-  /* Initialize complex number for exp(i * phi)^m, equivalent to {cos(m * phi), sin(m * phi)} as
-   * used in equation 10. */
-  complex<float> accumulator = phasor;
-
-  /* Perform summation over path order differences (equation 10). */
-  float R = Rs + R12; /* C0 */
-  float Cm = Rs - T121;
-
-  /* Truncate after m=3, higher differences have barely any impact. */
-  for (int m = 1; m < 4; m++) {
-    Cm *= r123;
-    const complex<float> S = iridescence_lookup_sensitivity_channel(kg, channel, m * OPD);
-    R += Cm * 2.0f * (accumulator.re * S.re + accumulator.im * S.im);
-    accumulator *= phasor;
+  const float a = (y1 - y0) / (x1 - x0);
+  const float b = y0 - a * x0;
+  const float a_ortho = -1.0f / a;
+  const float b_ortho = -a_ortho * (*x) + (*y);
+  float xc = (b_ortho - b) / (a - a_ortho);
+  float yc = a * xc + b;
+  const float x_lo = fminf(x0, x1);
+  if (xc < x_lo) {
+    xc = x_lo;
+    yc = (x0 < x1) ? y0 : y1;
   }
-  return R;
+  else if (xc > fmaxf(x0, x1)) {
+    xc = fmaxf(x0, x1);
+    yc = (x0 > x1) ? y0 : y1;
+  }
+  *x = xc;
+  *y = yc;
 }
 
-template<bool conductive>
-ccl_device float fresnel_iridescence_channel(KernelGlobals kg,
-                                             const int channel,
-                                             const float ambient_ior,
-                                             const FresnelThinFilm thin_film,
-                                             const float substrate_n,
-                                             const float substrate_k,
-                                             const float F82,
-                                             const float cos_theta_1,
-                                             ccl_private float *r_cos_theta_3)
+/* XYZ to LuxCore RGB. A color outside the gamut is moved to the nearest point on the gamut's
+ * edge at the same luminance, keeping it as saturated as the gamut allows. */
+ccl_device float3 thin_film_xyz_to_rgb_constrained(const float3 xyz)
 {
-  /* For films below 1nm, the wave-optic-based Airy summation approach no longer applies,
-   * so blend towards the case without coating. */
-  float film_ior = thin_film.ior;
-  if (thin_film.thickness < 1.0f) {
-    film_ior = mix(ambient_ior, film_ior, smoothstep(0.0f, 1.0f, thin_film.thickness));
+  const float3 rgb = thin_film_xyz_to_rgb(xyz);
+  if (rgb.x >= 0.0f && rgb.y >= 0.0f && rgb.z >= 0.0f) {
+    return rgb;
+  }
+  const float Y = xyz.y;
+  const float sum = xyz.x + xyz.y + xyz.z;
+  if (!(Y > 0.0f) || !(sum > 0.0f)) {
+    return zero_float3();
+  }
+  float x = xyz.x / sum;
+  float y = xyz.y / sum;
+
+  const float a_br = (LUX_FILM_YR - LUX_FILM_YB) / (LUX_FILM_XR - LUX_FILM_XB);
+  const float a_bg = (LUX_FILM_YG - LUX_FILM_YB) / (LUX_FILM_XG - LUX_FILM_XB);
+  const float a_gr = (LUX_FILM_YR - LUX_FILM_YG) / (LUX_FILM_XR - LUX_FILM_XG);
+  if (y < a_br * x + (LUX_FILM_YB - a_br * LUX_FILM_XB)) {
+    thin_film_project_edge(LUX_FILM_XB, LUX_FILM_YB, LUX_FILM_XR, LUX_FILM_YR, &x, &y);
+  }
+  else if (y > a_bg * x + (LUX_FILM_YB - a_bg * LUX_FILM_XB)) {
+    thin_film_project_edge(LUX_FILM_XB, LUX_FILM_YB, LUX_FILM_XG, LUX_FILM_YG, &x, &y);
+  }
+  else if (y > a_gr * x + (LUX_FILM_YG - a_gr * LUX_FILM_XG)) {
+    thin_film_project_edge(LUX_FILM_XG, LUX_FILM_YG, LUX_FILM_XR, LUX_FILM_YR, &x, &y);
+  }
+  const float3 projected = make_float3(x * Y / y, Y, (1.0f - x - y) * Y / y);
+  return max(thin_film_xyz_to_rgb(projected), zero_float3());
+}
+
+/* Color tint of a thin film for light arriving at cos_theta_i, from a medium with relative IOR
+ * eta to the surface below (eta < 1 when the light comes from inside a glass object). */
+ccl_device Spectrum thin_film_tint(KernelGlobals kg,
+                                   const FresnelThinFilm thin_film,
+                                   const float eta,
+                                   const float cos_theta_i,
+                                   ccl_private float *r_film_reflectance = nullptr)
+{
+  if (r_film_reflectance) {
+    *r_film_reflectance = 0.0f;
+  }
+  const float film_ior = thin_film.ior;
+  if (!(thin_film.thickness > THINFILM_THICKNESS_CUTOFF) || !(film_ior > 1.0001f)) {
+    return one_spectrum();
   }
 
-  float cos_theta_2;
-  /* The real component of exp(i * phi12), equivalent to cos(phi12). */
-  float2 phasor12_real;
+  /* Angle inside the film. */
+  const float ambient_ior = (eta < 1.0f) ? 1.0f / eta : 1.0f;
+  const float sin2_film = sqr(ambient_ior / film_ior) * (1.0f - sqr(cos_theta_i));
+  if (sin2_film >= 1.0f) {
+    /* Total internal reflection: the light never enters the film. */
+    return one_spectrum();
+  }
+  const float cos_film = sqrtf(1.0f - sin2_film);
 
-  /* Compute reflection at the top interface (ambient to film). */
-  const float2 R12 = fresnel_dielectric_polarized(
-      cos_theta_1, film_ior / ambient_ior, &cos_theta_2, &phasor12_real);
-  if (isequal(R12, one_float2())) {
-    /* TIR at the top interface. */
-    return 1.0f;
+  /* Extra distance travelled inside the film, and how much of the interference survives. */
+  const float opd = 2.0f * film_ior * THIN_FILM_THICKNESS_SCALE * thin_film.thickness * cos_film;
+  const float coherence = expf(-sqr(sqr(opd / THIN_FILM_COHERENCE_LENGTH)));
+  if (coherence < 1e-3f) {
+    return one_spectrum();
   }
 
-  /* Compute reflection at the bottom interface (film to substrate). */
-  float R23_s, R23_p;
-  complex<float> phasor23_s, phasor23_p;
-  if constexpr (conductive) {
-    /* Material is a conductor. */
-    fresnel_conductor_polarized(-cos_theta_2,
-                                film_ior,
-                                {substrate_n, substrate_k},
-                                F82,
-                                R23_s,
-                                R23_p,
-                                &phasor23_s,
-                                &phasor23_p);
-  }
-  else {
-    /* Material is a dielectric. */
-    float2 phasor23_real;
-    const float2 R23 = fresnel_dielectric_polarized(
-        -cos_theta_2, substrate_n / film_ior, r_cos_theta_3, &phasor23_real);
-    if (isequal(R23, one_float2())) {
-      /* TIR at the bottom interface.
-       * All the Airy summation math still simplifies to 1.0 in this case. */
-      return 1.0f;
-    }
-
-    R23_s = R23.x;
-    R23_p = R23.y;
-    phasor23_s = {phasor23_real.x, 0.0f};
-    phasor23_p = {phasor23_real.y, 0.0f};
+  if (r_film_reflectance) {
+    /* The film's own reflection, for dielectrics: the film over a base of IOR film_ior^2 at
+     * zero thickness, both polarizations averaged. */
+    const float base_ior = sqr(film_ior);
+    const float cos_air = safe_sqrtf(1.0f - sqr(film_ior) * sin2_film);
+    const float cos_base = safe_sqrtf(1.0f - sin2_film / sqr(film_ior));
+    const float r_s = (cos_air - base_ior * cos_base) / (cos_air + base_ior * cos_base);
+    const float r_p = (base_ior * cos_air - cos_base) / (base_ior * cos_air + cos_base);
+    *r_film_reflectance = 0.5f * (sqr(r_s) + sqr(r_p)) * coherence;
   }
 
-  /* Compute optical path difference inside the thin film. */
-  const float OPD = -2.0f * film_ior * thin_film.thickness * cos_theta_2;
+  /* Phase of the first sample, and the phase step between samples, as unit complex numbers. */
+  float sin_phase;
+  float cos_phase;
+  fast_sincosf(M_2PI_F * opd * THIN_FILM_WAVENUMBER_START, &sin_phase, &cos_phase);
+  float sin_step;
+  float cos_step;
+  fast_sincosf(M_2PI_F * opd * THIN_FILM_WAVENUMBER_STEP, &sin_step, &cos_step);
 
-  /* Compute full phase shifts due to reflection, as a complex number exp(i * (phi23 + phi21)).
-   * This complex form avoids the atan2 and cos calls needed to directly get the phase shift. */
-  const complex<float> phasor_s = phasor23_s * -phasor12_real.x;
-  const float R_s = iridescence_airy_summation_channel(kg, channel, R12.x, R23_s, OPD, phasor_s);
+  /* Two equally strong reflections: each wavelength reflects cos^2(phase / 2). */
+  float3 xyz = zero_float3();
+  for (int i = 0; i < THIN_FILM_WAVELENGTHS; i++) {
+    const float intensity = 0.5f + 0.5f * cos_phase;
+    xyz += make_float3(thin_film_cmf[i][0], thin_film_cmf[i][1], thin_film_cmf[i][2]) * intensity;
 
-  /* Perform Airy summation and average the polarizations. */
-  const complex<float> phasor_p = phasor23_p * -phasor12_real.y;
-  const float R_p = iridescence_airy_summation_channel(kg, channel, R12.y, R23_p, OPD, phasor_p);
+    const float next_cos = cos_phase * cos_step - sin_phase * sin_step;
+    sin_phase = sin_phase * cos_step + cos_phase * sin_step;
+    cos_phase = next_cos;
+  }
 
-  return saturatef(0.5f * (R_s + R_p));
+  /* LuxCore's colors are Rec.709 (sRGB) values; convert them to the scene's working space. */
+  const float3 rgb = thin_film_xyz_to_rgb_constrained(xyz);
+  return rgb_to_spectrum(rec709_to_rgb(kg, one_float3() + coherence * (rgb - one_float3())));
+}
+
+/* Dielectric reflectance F with a thin film on top: the film's color applied to the stronger
+ * of the material's own reflection and the film's. */
+ccl_device_inline Spectrum thin_film_dielectric(KernelGlobals kg,
+                                                const FresnelThinFilm thin_film,
+                                                const float eta,
+                                                const float cos_theta_i,
+                                                const Spectrum F)
+{
+  float film_reflectance;
+  const Spectrum tint = thin_film_tint(kg, thin_film, eta, cos_theta_i, &film_reflectance);
+  return min(tint * max(F, make_spectrum(film_reflectance)), one_spectrum());
+}
+
+/* Albos build. */
+/* Dispersion.
+ *
+ * A path that refracts through a dispersive surface picks one wavelength and keeps it (see
+ * PRNG_SURFACE_WAVELENGTH and ShaderData::wavelength), so every later refraction bends it
+ * consistently. Its throughput gets the RGB color of that wavelength once, normalized so that
+ * the average over all wavelengths is exactly white. */
+
+#define ALBOS_WAVELENGTH_MIN 380.0f
+#define ALBOS_WAVELENGTH_MAX 730.0f
+
+/* RGB weight of a wavelength sampled uniformly in [ALBOS_WAVELENGTH_MIN, ALBOS_WAVELENGTH_MAX]:
+ * the CIE 1931 color of that wavelength in the scene's working color space (so ACEScg keeps
+ * the wider gamut of spectral colors), negative values clipped, each channel normalized so the
+ * average over all wavelengths is exactly white. */
+ccl_device_inline float3 albos_cie_xyz(const int i)
+{
+  return make_float3(cie_color_match[i][0], cie_color_match[i][1], cie_color_match[i][2]);
+}
+
+ccl_device Spectrum albos_wavelength_weight(KernelGlobals kg, const float lambda)
+{
+  /* The CIE table is in 5 nm steps from 380 nm; 380 to 730 nm is entries 0 to 70. */
+  const float x = clamp((lambda - ALBOS_WAVELENGTH_MIN) * 0.2f, 0.0f, 70.0f);
+  const int i = min(float_to_int(x), 69);
+  const float3 xyz = mix(albos_cie_xyz(i), albos_cie_xyz(i + 1), x - float(i));
+  const float3 rgb = max(xyz_to_rgb(kg, xyz), zero_float3());
+
+  /* Mean of each clipped channel over the range. Only runs when a path picks its wavelength. */
+  float3 mean = zero_float3();
+  for (int j = 0; j <= 70; j++) {
+    const float w = (j == 0 || j == 70) ? 0.5f : 1.0f;
+    mean += w * max(xyz_to_rgb(kg, albos_cie_xyz(j)), zero_float3());
+  }
+  mean *= 1.0f / 70.0f;
+  return rgb_to_spectrum(safe_divide(rgb, mean));
+}
+
+/* Cauchy's B coefficient (square micrometers) of a glass with the given IOR at the helium d line
+ * (587.6 nm) and Abbe number. */
+ccl_device_inline float albos_abbe_to_cauchy_b(const float ior, const float abbe)
+{
+  /* 1/lambda_F^2 - 1/lambda_C^2 for the F (486.1 nm) and C (656.3 nm) lines. */
+  return (ior - 1.0f) / (abbe * 1.91037f);
+}
+
+/* Index of refraction at a wavelength (nm), from Cauchy's equation n = A + B / lambda^2, with A
+ * chosen so the IOR at the d line (587.6 nm) stays the given one. */
+ccl_device_inline float albos_dispersion_ior(const float ior, const float B, const float lambda)
+{
+  const float l = lambda * 1e-3f; /* micrometers */
+  const float A = ior - B * 2.89630f; /* 1 / 0.5876^2 */
+  return fmaxf(A + B / (l * l), 1.0f + 1e-4f);
 }
 
 CCL_NAMESPACE_END

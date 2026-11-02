@@ -5,6 +5,7 @@
 #include "UI_interface_layout.hh"
 #include "UI_resources.hh"
 
+#include "node_shader_thin_film_albos.hh"
 #include "node_shader_util.hh"
 
 namespace blender {
@@ -68,14 +69,25 @@ static int node_shader_gpu_bsdf_glass(GPUMaterial *mat,
 
   GPU_material_flag_set(mat, GPU_MATFLAG_GLOSSY | GPU_MATFLAG_REFRACT);
 
-  if (in[0].might_be_tinted()) {
+  /* Albos build: a thin film (input 5) colors both. */
+  if (in[0].might_be_tinted() || in[5].socket_not_zero()) {
     GPU_material_flag_set(
         mat, GPU_MATFLAG_REFLECTION_MAYBE_COLORED | GPU_MATFLAG_REFRACTION_MAYBE_COLORED);
   }
 
   float use_multi_scatter = (node->custom1 == SHD_GLOSSY_MULTI_GGX) ? 1.0f : 0.0f;
 
-  return GPU_stack_link(mat, node, "node_bsdf_glass", in, out, GPU_constant(&use_multi_scatter));
+  float film_layer;
+  GPUNodeLink *film_lut = albos_thin_film_lut(mat, &film_layer);
+
+  return GPU_stack_link(mat,
+                        node,
+                        "node_bsdf_glass",
+                        in,
+                        out,
+                        GPU_constant(&use_multi_scatter),
+                        film_lut,
+                        GPU_constant(&film_layer));
 }
 
 NODE_SHADER_MATERIALX_BEGIN

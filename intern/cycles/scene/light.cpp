@@ -1686,4 +1686,326 @@ bool Light::is_distant_light() const
   return light_type == LIGHT_BACKGROUND || light_type == LIGHT_SUN;
 }
 
+/* Albos build: photon caustics. */
+
+/* Most target spheres. Scenes with more caustic objects use one sphere around all of them. */
+static const int PHOTON_MAX_TARGETS = 32;
+/* Photons stored per pass at most; several samples share one pass when photons per sample is
+ * low, which keeps the GPU busy. */
+static const int PHOTON_MAX_PER_PASS = 8 * 1024 * 1024;
+static const int PHOTON_MAX_SAMPLES_PER_PASS = 4;
+
+void LightManager::device_update_photons(DeviceScene *dscene, Scene *scene)
+{
+  KernelIntegrator *kintegrator = &dscene->data.integrator;
+  const Integrator *integrator = scene->integrator;
+
+  kintegrator->use_photon_caustics = 0;
+  kintegrator->photon_num_emitters = 0;
+  kintegrator->photon_world = 0;
+
+  const int photons_per_sample = integrator->get_use_photon_caustics() ?
+                                     clamp(integrator->get_photon_count(), 0, PHOTON_MAX_PER_PASS) :
+                                     0;
+  const float radius = max(integrator->get_photon_radius(), 1e-6f);
+
+  /* Spheres around objects that cast caustics, and bounds of the whole scene. */
+  vector<BoundBox> targets;
+  BoundBox scene_bounds = BoundBox::empty;
+  if (photons_per_sample > 0) {
+    for (const Object *object : scene->objects) {
+      const Geometry *geom = object->get_geometry();
+      if (geom->is_light() || !object->bounds.valid()) {
+        continue;
+      }
+      scene_bounds.grow(object->bounds);
+      for (const Node *node : geom->get_used_shaders()) {
+        const Shader *shader = static_cast<const Shader *>(node);
+        if (shader->get_cast_caustics()) {
+          targets.push_back(object->bounds);
+          break;
+        }
+      }
+    }
+    if (targets.size() > PHOTON_MAX_TARGETS) {
+      BoundBox all = BoundBox::empty;
+      for (const BoundBox &bounds : targets) {
+        all.grow(bounds);
+      }
+      targets.clear();
+      targets.push_back(all);
+    }
+  }
+
+  /* Pair every lamp with every target, weighted by roughly how much light reaches it. */
+  vector<KernelPhotonEmitter> emitters;
+  vector<float> weights;
+  const KernelLight *klights = dscene->lights.data();
+  const float3 scene_center = scene_bounds.valid() ? scene_bounds.center() : zero_float3();
+  const float scene_radius = scene_bounds.valid() ? 0.5f * len(scene_bounds.size()) : 0.0f;
+
+  /* The world sends photons when its Caustic Photons option is on and it is seen by rays going
+   * through glass. Its average brightness weighs it against the lamps. */
+  float world_radiance = 0.0f;
+  const Background *background = scene->background;
+  if (background->get_use_caustic_photons() &&
+      (background->get_visibility() & PATH_RAY_VISIBILITY_TRANSMIT))
+  {
+    for (const Object *object : scene->objects) {
+      if (!object->get_geometry()->is_light()) {
+        continue;
+      }
+      const Light *light = static_cast<const Light *>(object->get_geometry());
+      if (light->is_background_light() && light->is_enabled) {
+        world_radiance = max(
+            static_cast<const BackgroundLight *>(light)->get_average_radiance(), 0.0f);
+      }
+    }
+  }
+  bool has_world_emitter = false;
+
+  for (int lamp = 0; klights && lamp < kintegrator->num_lights && !targets.empty(); lamp++) {
+    const KernelLight &klight = klights[lamp];
+    const bool is_world = (klight.type == LIGHT_BACKGROUND);
+    if (!(klight.type == LIGHT_POINT || klight.type == LIGHT_SPOT || klight.type == LIGHT_AREA ||
+          klight.type == LIGHT_SUN || is_world))
+    {
+      continue;
+    }
+    if (is_world && (has_world_emitter || !(world_radiance > 0.0f))) {
+      continue;
+    }
+    const float power = is_world ? world_radiance :
+                                   fabsf(klight.strength[0] + klight.strength[1] +
+                                         klight.strength[2]) /
+                                       3.0f;
+    if (power == 0.0f) {
+      continue;
+    }
+
+    for (const BoundBox &bounds : targets) {
+      const float3 center = bounds.center();
+      /* Slightly larger than the box, so no part of the object is missed. */
+      const float target_radius = 0.5f * len(bounds.size()) * 1.01f + 1e-4f;
+
+      float weight;
+      KernelPhotonEmitter emitter = {};
+      emitter.object = -1;
+      if (is_world) {
+        /* Light from every direction through the target's cross section. */
+        weight = power * 4.0f * M_PI_F * M_PI_F * sqr(target_radius);
+        emitter.far_distance = len(center - scene_center) + scene_radius + target_radius + 1.0f;
+        has_world_emitter = true;
+      }
+      else if (klight.type == LIGHT_SUN) {
+        weight = power * M_PI_F * sqr(target_radius);
+        emitter.far_distance = len(center - scene_center) + scene_radius + target_radius + 1.0f;
+      }
+      else {
+        const float dist = len(center - klight.co);
+        if (klight.type == LIGHT_AREA &&
+            dot(klight.area.dir, center - klight.co) < -target_radius)
+        {
+          continue; /* Behind a one-sided area light. */
+        }
+        const float solid_angle = (dist <= target_radius) ?
+                                      4.0f * M_PI_F :
+                                      M_2PI_F * (1.0f - sqrtf(1.0f - sqr(target_radius / dist)));
+        weight = power * solid_angle / (4.0f * M_PI_F);
+      }
+      if (!(weight > 0.0f)) {
+        continue;
+      }
+
+      emitter.center[0] = center.x;
+      emitter.center[1] = center.y;
+      emitter.center[2] = center.z;
+      emitter.radius = target_radius;
+      emitter.lamp = lamp;
+      emitters.push_back(emitter);
+      weights.push_back(weight);
+    }
+  }
+
+  /* Emissive meshes: their triangles that use Emission Sampling, picked by area, paired with
+   * every target. Camera paths skip exactly this light on caustic chains (see
+   * photon_mesh_light_emits), so the same triangles must be used here. */
+  vector<KernelPhotonTriangle> triangles;
+  for (const Object *object : scene->objects) {
+    if (targets.empty()) {
+      break;
+    }
+    const Geometry *geom = object->get_geometry();
+    if (!geom->is_mesh() || !object->usable_as_light()) {
+      continue;
+    }
+    const Mesh *mesh = static_cast<const Mesh *>(geom);
+    const Transform &tfm = object->get_tfm();
+    const packed_float3 *positions = mesh->get_position();
+    const int tri_offset = int(triangles.size());
+    float area_total = 0.0f;
+    float power = 0.0f;
+    BoundBox emit_bounds = BoundBox::empty;
+    const size_t num_triangles = mesh->num_triangles();
+    for (size_t i = 0; i < num_triangles; i++) {
+      const int shader_index = mesh->get_shader()[i];
+      const Shader *shader = (shader_index < mesh->get_used_shaders().size()) ?
+                                 static_cast<const Shader *>(
+                                     mesh->get_used_shaders()[shader_index]) :
+                                 scene->default_surface;
+      if (shader->emission_sampling == EMISSION_SAMPLING_NONE) {
+        continue;
+      }
+      const Mesh::Triangle t = mesh->get_triangle(i);
+      if (!t.valid(positions)) {
+        continue;
+      }
+      float3 p[3] = {positions[t.v[0]], positions[t.v[1]], positions[t.v[2]]};
+      if (!mesh->transform_applied) {
+        for (int k = 0; k < 3; k++) {
+          p[k] = transform_point(&tfm, p[k]);
+        }
+      }
+      const float area = triangle_area(p[0], p[1], p[2]);
+      if (!(area > 0.0f)) {
+        continue;
+      }
+      area_total += area;
+      power += area * reduce_add(fabs(shader->emission_estimate)) / 3.0f;
+      for (int k = 0; k < 3; k++) {
+        emit_bounds.grow(p[k]);
+      }
+      KernelPhotonTriangle ktri = {};
+      ktri.prim = int(i + mesh->prim_offset);
+      ktri.object = object->index;
+      ktri.cdf = area_total;
+      triangles.push_back(ktri);
+    }
+
+    const int tri_count = int(triangles.size()) - tri_offset;
+    if (tri_count == 0 || !(area_total > 0.0f) || !(power > 0.0f)) {
+      triangles.resize(tri_offset);
+      continue;
+    }
+    for (int i = tri_offset; i < tri_offset + tri_count; i++) {
+      triangles[i].cdf /= area_total;
+    }
+    triangles.back().cdf = 1.0f;
+
+    const float3 emit_center = emit_bounds.center();
+    const float emit_radius = 0.5f * len(emit_bounds.size());
+    for (const BoundBox &bounds : targets) {
+      const float3 center = bounds.center();
+      const float target_radius = 0.5f * len(bounds.size()) * 1.01f + 1e-4f;
+      const float dist = len(center - emit_center);
+      /* Roughly the light leaving the mesh towards the target: radiance x area x solid angle. */
+      const float solid_angle = (dist <= target_radius + emit_radius) ?
+                                    4.0f * M_PI_F :
+                                    M_2PI_F *
+                                        (1.0f - sqrtf(1.0f - sqr(target_radius / dist)));
+      const float weight = power * solid_angle;
+      if (!(weight > 0.0f)) {
+        continue;
+      }
+      KernelPhotonEmitter emitter = {};
+      emitter.center[0] = center.x;
+      emitter.center[1] = center.y;
+      emitter.center[2] = center.z;
+      emitter.radius = target_radius;
+      emitter.lamp = -1;
+      emitter.object = object->index;
+      emitter.tri_offset = tri_offset;
+      emitter.tri_count = tri_count;
+      emitter.tri_area = area_total;
+      emitters.push_back(emitter);
+      weights.push_back(weight);
+    }
+  }
+
+  if (emitters.empty()) {
+    dscene->photon_emitters.free();
+    dscene->photon_triangles.free();
+    dscene->photons.free();
+    dscene->photon_grid.free();
+    return;
+  }
+
+  float total = 0.0f;
+  for (const float weight : weights) {
+    total += weight;
+  }
+  /* Runs of emitters that share a light (same lamp, or same emissive mesh). */
+  for (size_t i = 0; i < emitters.size();) {
+    size_t j = i + 1;
+    while (j < emitters.size() && emitters[j].lamp == emitters[i].lamp &&
+           emitters[j].object == emitters[i].object)
+    {
+      j++;
+    }
+    for (size_t k = i; k < j; k++) {
+      emitters[k].group_start = int(i);
+      emitters[k].group_count = int(j - i);
+    }
+    i = j;
+  }
+
+  float cdf = 0.0f;
+  KernelPhotonEmitter *kemitters = dscene->photon_emitters.alloc(emitters.size());
+  for (size_t i = 0; i < emitters.size(); i++) {
+    kemitters[i] = emitters[i];
+    kemitters[i].pick_pdf = weights[i] / total;
+    cdf += kemitters[i].pick_pdf;
+    kemitters[i].cdf = (i + 1 == emitters.size()) ? 1.0f : cdf;
+  }
+  dscene->photon_emitters.copy_to_device();
+
+  if (triangles.empty()) {
+    dscene->photon_triangles.free();
+  }
+  else {
+    KernelPhotonTriangle *ktriangles = dscene->photon_triangles.alloc(triangles.size());
+    for (size_t i = 0; i < triangles.size(); i++) {
+      ktriangles[i] = triangles[i];
+    }
+    dscene->photon_triangles.copy_to_device();
+  }
+
+  /* Storage for one pass of photons. */
+  const int samples_per_pass = clamp(
+      PHOTON_MAX_PER_PASS / max(photons_per_sample, 1), 1, PHOTON_MAX_SAMPLES_PER_PASS);
+  const int capacity = min(photons_per_sample * samples_per_pass, PHOTON_MAX_PER_PASS);
+  int grid_size = 1 << 16;
+  while (grid_size < capacity && grid_size < (1 << 25)) {
+    grid_size <<= 1;
+  }
+
+  if (dscene->photons.size() != size_t(capacity)) {
+    dscene->photons.alloc(capacity);
+    memset(dscene->photons.data(), 0, sizeof(KernelPhoton) * capacity);
+    dscene->photons.copy_to_device();
+  }
+  /* Heads and counts per cell, the photon counter, then the pass radius and inverse cell size
+   * (see PHOTON_GRID_RADIUS). */
+  const size_t grid_entries = size_t(2 * grid_size + 3);
+  if (dscene->photon_grid.size() != grid_entries) {
+    dscene->photon_grid.alloc(grid_entries);
+    memset(dscene->photon_grid.data(), 0, sizeof(uint) * grid_entries);
+    dscene->photon_grid.copy_to_device();
+  }
+
+  kintegrator->use_photon_caustics = 1;
+  kintegrator->photon_num_emitters = int(emitters.size());
+  kintegrator->photon_world = has_world_emitter ? 1 : 0;
+  kintegrator->photon_max_bounce = max(integrator->get_photon_depth(), 1);
+  kintegrator->photon_capacity = capacity;
+  kintegrator->photon_grid_size = grid_size;
+  kintegrator->photon_radius = radius;
+  kintegrator->photon_inv_cell_size = 0.5f / radius;
+  kintegrator->photon_per_sample = photons_per_sample;
+  kintegrator->photon_samples_per_pass = samples_per_pass;
+
+  LOG_INFO << "Photon caustics: " << emitters.size() << " emitters, " << photons_per_sample
+           << " photons per sample, " << samples_per_pass << " samples per pass";
+}
+
 CCL_NAMESPACE_END

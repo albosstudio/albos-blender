@@ -411,6 +411,30 @@ void PathTraceWorkGPU::render_samples(RenderStatistics &statistics,
   }
 }
 
+/* Albos build: photon caustics. Runs between samples, when no paths are in flight, so the
+ * photon kernel can use the integrator states as scratch space. */
+void PathTraceWorkGPU::trace_photons(const int num_photons, const int pass)
+{
+  if (num_photons <= 0 || max_num_paths_ <= 0) {
+    return;
+  }
+
+  int num_grid_entries = 2 * device_scene_->data.integrator.photon_grid_size + 1;
+  {
+    const DeviceKernelArguments args(&num_grid_entries);
+    queue_->enqueue(DEVICE_KERNEL_PHOTON_RESET, num_grid_entries, args);
+  }
+
+  int work_size = min(num_photons, max_num_paths_);
+  int photons = num_photons;
+  int photon_pass = pass;
+  device_ptr d_path_index = 0;
+  device_ptr d_render_buffer = buffers_->buffer.device_pointer;
+  const DeviceKernelArguments args(
+      &d_path_index, &d_render_buffer, &work_size, &photons, &photon_pass);
+  queue_->enqueue(DEVICE_KERNEL_PHOTON_TRACE, work_size, args);
+}
+
 DeviceKernel PathTraceWorkGPU::get_most_queued_kernel() const
 {
   const IntegratorQueueCounter *queue_counter = integrator_queue_counter_.data();

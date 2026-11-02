@@ -1713,6 +1713,8 @@ void BlenderSync::sync_materials(blender::Depsgraph &b_depsgraph,
       shader->set_emission_sampling_method(get_emission_sampling(cmat));
       shader->set_use_transparent_shadow(b_mat.blend_flag & blender::MA_BL_TRANSPARENT_SHADOW);
       shader->set_use_bump_map_correction(get_boolean(cmat, "use_bump_map_correction"));
+      shader->set_cast_caustics(get_boolean(cmat, "cast_caustics"));
+      shader->set_caustic_intensity(get_float(cmat, "caustic_intensity"));
       shader->set_volume_sampling_method(get_volume_sampling(cmat));
       shader->set_volume_interpolation_method(get_volume_interpolation(cmat));
       shader->set_volume_step_rate(get_float(cmat, "volume_step_rate"));
@@ -1919,6 +1921,16 @@ void BlenderSync::sync_world(blender::Depsgraph &b_depsgraph,
 
   background->set_lightgroup(
       ustring((b_world && b_world->lightgroup) ? b_world->lightgroup->name : ""));
+
+  /* Albos build: photon caustics from the world. */
+  if (b_world) {
+    blender::PointerRNA world_rna_ptr = RNA_id_pointer_create(&b_world->id);
+    blender::PointerRNA cworld = RNA_pointer_get(&world_rna_ptr, "cycles");
+    background->set_use_caustic_photons(get_boolean(cworld, "cast_caustic_photons"));
+  }
+  else {
+    background->set_use_caustic_photons(false);
+  }
 
   background->tag_update(scene);
 }

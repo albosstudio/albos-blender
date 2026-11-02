@@ -6,6 +6,8 @@
 
 #include <string>
 
+#include "BLI_span.hh"
+
 namespace blender {
 
 struct Mesh;
@@ -13,8 +15,10 @@ struct Mesh;
 namespace geometry {
 
 struct TriangleRemeshParams {
-  /** Target edge length in object space. */
+  /** Target edge length in object space. With #adaptivity, the length on flat parts. */
   float edge_length = 0.1f;
+  /** 0: even triangles everywhere. Up to 1: smaller triangles where the surface curves. */
+  float adaptivity = 0.0f;
   int iterations = 10;
   /** Tangential relaxation strength, 0 to 1. */
   float smoothing = 1.0f;
@@ -22,6 +26,8 @@ struct TriangleRemeshParams {
   bool keep_sharp = true;
   /** Radians. */
   float sharp_angle = 0.5235988f;
+  /** Optional, one per mesh edge: edges to keep as lines whatever the other settings. */
+  Span<bool> hard_edges;
 };
 
 /**

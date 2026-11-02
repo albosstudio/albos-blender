@@ -672,6 +672,28 @@ class CYCLES_RENDER_PT_light_paths_caustics(CyclesButtonsPanel, Panel):
         col.prop(cscene, "caustics_refractive", text="Refractive")
 
 
+# Albos build: photon caustics.
+class CYCLES_RENDER_PT_light_paths_photon_caustics(CyclesButtonsPanel, Panel):
+    bl_label = "Photon Caustics"
+    bl_parent_id = "CYCLES_RENDER_PT_light_paths_caustics"
+
+    def draw_header(self, context):
+        self.layout.prop(context.scene.cycles, "use_photon_caustics", text="")
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+
+        cscene = context.scene.cycles
+
+        col = layout.column()
+        col.active = cscene.use_photon_caustics
+        col.prop(cscene, "caustic_photons")
+        col.prop(cscene, "caustic_blur_radius")
+        col.prop(cscene, "caustic_photon_depth")
+
+
 class CYCLES_RENDER_PT_light_paths_fast_gi(CyclesButtonsPanel, Panel):
     bl_label = "Fast GI Approximation"
     bl_options = {'DEFAULT_CLOSED'}
@@ -1146,6 +1168,8 @@ class CYCLES_RENDER_PT_passes_light(CyclesButtonsPanel, Panel):
         col.prop(view_layer, "use_pass_environment")
         col.prop(view_layer, "use_pass_ambient_occlusion", text="Ambient Occlusion")
         col.prop(cycles_view_layer, "use_pass_shadow_catcher")
+        # Albos build: photon caustics.
+        col.prop(cycles_view_layer, "use_pass_caustics")
 
 
 class CYCLES_RENDER_PT_passes_crypto(CyclesButtonsPanel, ViewLayerCryptomattePanelHelper, Panel):
@@ -1241,27 +1265,55 @@ class CYCLES_CAMERA_PT_dof_aperture(CyclesButtonsPanel, Panel):
 
         ccam = cam.cycles
 
+        # The bokeh image replaces the blade shape and the effects that depend on its outline.
+        use_shape = not (ccam.use_bokeh_image and ccam.bokeh_image)
+
         col = flow.column()
         col.prop(dof, "aperture_fstop")
-        col.prop(dof, "aperture_blades")
         sub = col.column()
-        sub.active = dof.aperture_blades >= 3
+        sub.active = use_shape
+        sub.prop(dof, "aperture_blades")
+        sub = col.column()
+        sub.active = use_shape and dof.aperture_blades >= 3
         sub.prop(ccam, "bokeh_roundness", text="Roundness")
         col.prop(dof, "aperture_rotation")
         col.prop(dof, "aperture_ratio")
 
         # Albos bokeh
         col.separator()
-        col.prop(ccam, "spherical_aberration")
-        col.prop(ccam, "bokeh_edge")
         sub = col.column()
-        sub.active = ccam.bokeh_edge > 0.0
-        sub.prop(ccam, "edge_tint")
+        sub.active = use_shape
+        sub.prop(ccam, "spherical_aberration")
+        sub = sub.column()
+        sub.active = use_shape and ccam.spherical_aberration != 1.0
+        sub.prop(ccam, "spherical_aberration_strength")
 
         col.separator()
         col.prop(ccam, "optical_vignetting")
         col.prop(ccam, "vignette_scale")
         col.prop(ccam, "bokeh_swirl")
+
+
+class CYCLES_CAMERA_PT_dof_bokeh_image(CyclesButtonsPanel, Panel):
+    bl_label = "Bokeh Image"
+    bl_parent_id = "CYCLES_CAMERA_PT_dof_aperture"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        return context.camera and CyclesButtonsPanel.poll(context)
+
+    def draw_header(self, context):
+        cam = context.camera
+        self.layout.active = cam.dof.use_dof
+        self.layout.prop(cam.cycles, "use_bokeh_image", text="")
+
+    def draw(self, context):
+        layout = self.layout
+        cam = context.camera
+        ccam = cam.cycles
+        layout.active = cam.dof.use_dof and ccam.use_bokeh_image
+        layout.template_ID(ccam, "bokeh_image", new="image.new", open="image.open")
 
 
 class CYCLES_CAMERA_PT_lens_custom_parameters(CyclesButtonsPanel, Panel):
@@ -1896,6 +1948,11 @@ class CYCLES_WORLD_PT_settings_surface(CyclesButtonsPanel, Panel):
         sub.prop(cworld, "is_caustics_light", text="Shadow Caustics")
         sub.prop(cworld, "use_shadows", text="Cast Shadow")
 
+        # Albos build: photon caustics.
+        sub = col.column()
+        sub.active = cworld.sampling_method != 'NONE' and context.scene.cycles.use_photon_caustics
+        sub.prop(cworld, "cast_caustic_photons")
+
 
 class CYCLES_WORLD_PT_settings_volume(CyclesButtonsPanel, Panel):
     bl_label = "Volume"
@@ -2099,6 +2156,29 @@ class CYCLES_MATERIAL_PT_settings_volume(CyclesButtonsPanel, Panel):
 
     def draw(self, context):
         self.draw_shared(self, context, context.material)
+
+
+class CYCLES_MATERIAL_PT_settings_caustics(CyclesButtonsPanel, Panel):
+    bl_label = "Caustics"
+    bl_parent_id = "CYCLES_MATERIAL_PT_settings"
+    bl_context = "material"
+
+    @staticmethod
+    def draw_shared(self, mat):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+
+        cmat = mat.cycles
+
+        col = layout.column()
+        col.prop(cmat, "cast_caustics")
+        sub = col.column()
+        sub.active = cmat.cast_caustics
+        sub.prop(cmat, "caustic_intensity", text="Intensity")
+
+    def draw(self, context):
+        self.draw_shared(self, context.material)
 
 
 class CYCLES_RENDER_PT_bake(CyclesButtonsPanel, Panel):
@@ -2613,6 +2693,7 @@ classes = (
     CYCLES_RENDER_PT_light_paths_max_bounces,
     CYCLES_RENDER_PT_light_paths_clamping,
     CYCLES_RENDER_PT_light_paths_caustics,
+    CYCLES_RENDER_PT_light_paths_photon_caustics,
     CYCLES_RENDER_PT_light_paths_fast_gi,
     CYCLES_RENDER_PT_volumes,
     CYCLES_RENDER_PT_subdivision,
@@ -2650,6 +2731,7 @@ classes = (
     CYCLES_PT_post_processing,
     CYCLES_CAMERA_PT_dof,
     CYCLES_CAMERA_PT_dof_aperture,
+    CYCLES_CAMERA_PT_dof_bokeh_image,
     CYCLES_CAMERA_PT_lens_custom_parameters,
     CYCLES_PT_context_material,
     CYCLES_OBJECT_PT_motion_blur,
@@ -2680,6 +2762,7 @@ classes = (
     CYCLES_MATERIAL_PT_settings,
     CYCLES_MATERIAL_PT_settings_surface,
     CYCLES_MATERIAL_PT_settings_volume,
+    CYCLES_MATERIAL_PT_settings_caustics,
     CYCLES_RENDER_PT_bake,
     CYCLES_RENDER_PT_bake_influence,
     CYCLES_RENDER_PT_bake_selected_to_active,
@@ -2689,6 +2772,7 @@ classes = (
     node_panel(CYCLES_MATERIAL_PT_settings),
     node_panel(CYCLES_MATERIAL_PT_settings_surface),
     node_panel(CYCLES_MATERIAL_PT_settings_volume),
+    node_panel(CYCLES_MATERIAL_PT_settings_caustics),
     node_panel(CYCLES_WORLD_PT_ray_visibility),
     node_panel(CYCLES_WORLD_PT_settings),
     node_panel(CYCLES_WORLD_PT_settings_surface),

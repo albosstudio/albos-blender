@@ -25,6 +25,7 @@
 #    include "kernel/integrator/init_from_camera.h"
 #    include "kernel/integrator/init_from_bake.h"
 #    include "kernel/integrator/megakernel.h"
+#    include "kernel/integrator/photon_trace.h"
 
 #    include "kernel/film/adaptive_sampling.h"
 #    include "kernel/film/cryptomatte_passes.h"
@@ -81,6 +82,36 @@ CCL_NAMESPACE_BEGIN
 DEFINE_INTEGRATOR_INIT_KERNEL(init_from_camera)
 DEFINE_INTEGRATOR_INIT_KERNEL(init_from_bake)
 DEFINE_INTEGRATOR_SHADE_KERNEL(megakernel)
+
+/* Albos build: photon caustics. */
+void KERNEL_FUNCTION_FULL_NAME(photon_reset)(const ThreadKernelGlobalsCPU *kg, const int index)
+{
+#ifdef KERNEL_STUB
+  STUB_ASSERT(KERNEL_ARCH, photon_reset);
+  (void)kg;
+  (void)index;
+#else
+  photon_reset(kg, index);
+#endif
+}
+
+void KERNEL_FUNCTION_FULL_NAME(photon_trace)(const ThreadKernelGlobalsCPU *kg,
+                                             IntegratorStateCPU *state,
+                                             const int photon_index,
+                                             const int num_photons,
+                                             const int pass)
+{
+#ifdef KERNEL_STUB
+  STUB_ASSERT(KERNEL_ARCH, photon_trace);
+  (void)kg;
+  (void)state;
+  (void)photon_index;
+  (void)num_photons;
+  (void)pass;
+#else
+  photon_trace<KERNEL_FEATURE_NODE_MASK_SURFACE>(kg, state, photon_index, num_photons, pass);
+#endif
+}
 
 /* --------------------------------------------------------------------
  * Shader evaluation.

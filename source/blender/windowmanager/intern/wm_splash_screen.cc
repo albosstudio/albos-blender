@@ -14,6 +14,7 @@
  * - Links to web sites.
  */
 
+#include <algorithm>
 #include <cstring>
 
 #include "DNA_screen_types.h"
@@ -25,10 +26,20 @@
 #include "BLI_path_utils.hh"
 #include "BLI_utildefines.h"
 
+#include "BLI_fileops.h"
+#include "BLI_time.h"
+#include "BLI_timer.h"
+
 #include "BKE_appdir.hh"
 #include "BKE_blender_version.h"
 #include "BKE_context.hh"
+#include "BKE_global.hh"
+#include "BKE_main.hh"
 #include "BKE_preferences.h"
+
+#include "MOV_read.hh"
+
+#include "MEM_guardedalloc.h"
 
 #include "BLT_translation.hh"
 
@@ -62,7 +73,11 @@ static void wm_block_splash_close(bContext *C, ui::Block *block)
   popup_block_close(C, win, block);
 }
 
-static void wm_block_splash_add_label(ui::Block *block, const char *label, int x, int y)
+/* Albos build: unused, the version is part of the splash picture. */
+[[maybe_unused]] static void wm_block_splash_add_label(ui::Block *block,
+                                                       const char *label,
+                                                       int x,
+                                                       int y)
 {
   if (!(label && label[0])) {
     return;
@@ -134,6 +149,204 @@ static void wm_block_splash_image_roundcorners_add(ImBuf *ibuf)
     }
   }
 }
+#endif /* !WITH_HEADLESS */
+
+#ifndef WITH_HEADLESS
+/* -------------------------------------------------------------------- */
+/** \name Splash Video (Albos build)
+ *
+ * When `datafiles/splash/splash.mp4` exists, the splash plays it once and then stays on its last
+ * frame. The built-in splash image is the same picture as that last frame, so it is what shows
+ * when the video is missing or can't be read.
+ * \{ */
+
+struct SplashVideo {
+  MovieReader *reader = nullptr;
+  int frame_count = 0;
+  double fps = 30.0;
+  double start_time = 0.0;
+  int shown_frame = -1;
+  /** Latest decoded frame at the video's own size, to refill a rebuilt splash image. */
+  ImBuf *frame = nullptr;
+  /** The splash image being drawn (this holds a reference) and the popup region showing it. */
+  ImBuf *target = nullptr;
+  ARegion *region = nullptr;
+};
+
+static SplashVideo *g_splash_video = nullptr;
+/** Region of a splash whose video already finished: rebuilding that splash doesn't replay it. */
+static ARegion *g_splash_video_done_region = nullptr;
+#  define SPLASH_VIDEO_TIMER_ID uintptr_t(&g_splash_video)
+
+/** Called by the timer system whenever the playback timer is removed, for any reason. */
+static void splash_video_free(uintptr_t /*uuid*/, void *user_data)
+{
+  SplashVideo *video = static_cast<SplashVideo *>(user_data);
+  if (g_splash_video == video) {
+    g_splash_video = nullptr;
+  }
+  if (video->reader) {
+    MOV_close(video->reader);
+  }
+  if (video->frame) {
+    IMB_freeImBuf(video->frame);
+  }
+  if (video->target) {
+    IMB_freeImBuf(video->target);
+  }
+  MEM_delete(video);
+}
+
+/** Copy the latest frame into the splash image, scaled to fit, with the splash's round corners. */
+static void splash_video_show_frame(SplashVideo *video)
+{
+  ImBuf *dst = video->target;
+  if (!video->frame || !video->frame->byte_buffer.data || !dst || !dst->byte_buffer.data) {
+    return;
+  }
+  ImBuf *scaled = IMB_dupImBuf(video->frame);
+  if (!scaled) {
+    return;
+  }
+  if (scaled->x != dst->x || scaled->y != dst->y) {
+    IMB_scale(scaled, dst->x, dst->y, IMBScaleFilter::Box, false);
+  }
+  if (scaled->byte_buffer.data && scaled->x == dst->x && scaled->y == dst->y) {
+    uchar *rct = dst->byte_data_for_write();
+    const size_t num_pixels = size_t(dst->x) * size_t(dst->y);
+    memcpy(rct, scaled->byte_buffer.data, num_pixels * 4);
+    /* Video frames are opaque. */
+    for (size_t i = 0; i < num_pixels; i++) {
+      rct[i * 4 + 3] = 255;
+    }
+    wm_block_splash_image_roundcorners_add(dst);
+    IMB_premultiply_alpha(dst);
+  }
+  IMB_freeImBuf(scaled);
+}
+
+static bool splash_video_region_exists(const ARegion *region)
+{
+  const wmWindowManager *wm = G_MAIN ? static_cast<wmWindowManager *>(G_MAIN->wm.first) :
+                                       nullptr;
+  if (!wm || !region) {
+    return false;
+  }
+  for (const wmWindow &win : wm->windows) {
+    const bScreen *screen = WM_window_get_active_screen(&win);
+    if (!screen) {
+      continue;
+    }
+    for (const ARegion &region_iter : screen->regionbase) {
+      if (&region_iter == region) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+static double splash_video_timer(uintptr_t /*uuid*/, void *user_data)
+{
+  SplashVideo *video = static_cast<SplashVideo *>(user_data);
+  /* The splash was closed. */
+  if (!splash_video_region_exists(video->region)) {
+    return -1.0;
+  }
+
+  /* The frame for the time that has passed, so playback keeps real speed even if a frame is
+   * late. */
+  const double elapsed = BLI_time_now_seconds() - video->start_time;
+  const int wanted = std::min(int(elapsed * video->fps), video->frame_count - 1);
+  if (wanted > video->shown_frame) {
+    ImBuf *ibuf = MOV_decode_frame(video->reader, wanted, IMB_PROXY_NONE);
+    if (ibuf) {
+      if (video->frame) {
+        IMB_freeImBuf(video->frame);
+      }
+      video->frame = ibuf;
+    }
+    video->shown_frame = wanted;
+    splash_video_show_frame(video);
+    ED_region_tag_redraw_no_rebuild(video->region);
+  }
+
+  /* Done: the last frame stays on screen. */
+  if (video->shown_frame >= video->frame_count - 1) {
+    g_splash_video_done_region = video->region;
+    return -1.0;
+  }
+  return std::max((video->shown_frame + 1) / video->fps - elapsed, 0.001);
+}
+
+/**
+ * Start the video in a newly opened splash, or keep it playing into the new image when Blender
+ * rebuilds the splash that is already playing.
+ */
+static void splash_video_attach(ARegion *region, ImBuf *ibuf)
+{
+  if (g_splash_video && g_splash_video->region != region) {
+    /* A different splash: stop the old one (this frees it). */
+    BLI_timer_unregister(SPLASH_VIDEO_TIMER_ID);
+  }
+
+  if (SplashVideo *video = g_splash_video) {
+    IMB_refImBuf(ibuf);
+    IMB_freeImBuf(video->target);
+    video->target = ibuf;
+    splash_video_show_frame(video);
+    return;
+  }
+
+  if (region == g_splash_video_done_region) {
+    /* Same splash rebuilt after its video ended: the still image is that last frame. */
+    return;
+  }
+  g_splash_video_done_region = nullptr;
+
+  const std::optional<std::string> dir = BKE_appdir_folder_id(BLENDER_DATAFILES, "splash");
+  if (!dir.has_value()) {
+    return;
+  }
+  char filepath[FILE_MAX];
+  BLI_path_join(filepath, sizeof(filepath), dir->c_str(), "splash.mp4");
+  if (!BLI_is_file(filepath)) {
+    return;
+  }
+
+  MovieReader *reader = MOV_open_file(filepath, ImBufFlags::Zero, 0, true, nullptr);
+  if (!reader) {
+    return;
+  }
+  ImBuf *first = MOV_decode_frame(reader, 0, IMB_PROXY_NONE);
+  const int frame_count = MOV_get_duration_frames(reader);
+  const float fps = MOV_get_fps(reader);
+  if (!first || frame_count < 2 || !(fps > 0.0f)) {
+    if (first) {
+      IMB_freeImBuf(first);
+    }
+    MOV_close(reader);
+    return;
+  }
+
+  SplashVideo *video = MEM_new<SplashVideo>(__func__);
+  video->reader = reader;
+  video->frame_count = frame_count;
+  video->fps = fps;
+  video->frame = first;
+  video->shown_frame = 0;
+  IMB_refImBuf(ibuf);
+  video->target = ibuf;
+  video->region = region;
+  /* The first frame replaces the still image before the splash is first drawn. */
+  splash_video_show_frame(video);
+  video->start_time = BLI_time_now_seconds();
+  g_splash_video = video;
+  BLI_timer_register(
+      SPLASH_VIDEO_TIMER_ID, splash_video_timer, video, splash_video_free, 1.0 / fps, false);
+}
+
+/** \} */
 #endif /* !WITH_HEADLESS */
 
 static ImBuf *wm_block_splash_image(int width, int *r_height)
@@ -313,10 +526,11 @@ static ui::Block *wm_block_splash_create(bContext *C, ARegion *region, void * /*
 
     button_func_set(but, [block](bContext &C) { wm_block_splash_close(&C, block); });
 
-    wm_block_splash_add_label(block,
-                              BKE_blender_version_string(),
-                              splash_width - 8.0 * UI_SCALE_FAC,
-                              splash_height - 13.0 * UI_SCALE_FAC);
+    /* Albos build: no version label, the version is part of the splash picture. The splash
+     * plays its video when there is one. */
+#ifndef WITH_HEADLESS
+    splash_video_attach(region, ibuf);
+#endif
   }
 
   /* Banner image passed through the environment, to overlay on the splash and

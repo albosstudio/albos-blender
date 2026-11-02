@@ -4,6 +4,7 @@
 
 #include <map>
 
+#include "node_shader_thin_film_albos.hh"
 #include "node_shader_util.hh"
 
 #include "BLI_math_base.h"
@@ -74,16 +75,10 @@ static void node_declare(NodeDeclarationBuilder &b)
       .subtype(PROP_FACTOR)
       .description("Controls the transparency of the surface, with 1.0 fully opaque");
 #define SOCK_ALPHA_ID 4
-  b.add_input<decl::Bool>("Thin Wall"_ustr)
-      .default_value(false)
-      .description(
-          "A thin structure with the same material on both sides, useful for modeling thin "
-          "objects such as window, papers and leaves");
-#define SOCK_THIN_WALL_ID 5
   b.add_input<decl::Vector>("Normal"_ustr).hide_value();
-#define SOCK_NORMAL_ID 6
+#define SOCK_NORMAL_ID 5
   b.add_input<decl::Float>("Weight"_ustr).available(is_gpu_internal);
-#define SOCK_WEIGHT_ID 7
+#define SOCK_WEIGHT_ID 6
 
   /* Panel for Diffuse settings. */
   PanelDeclarationBuilder &diffuse = b.add_panel("Diffuse"_ustr).default_closed(true);
@@ -95,7 +90,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description(
           "Specifies microfacet roughness of the diffuse base"
           " (0.0 is perfect lambertian reflection, 1.0 is completely rough)");
-#define SOCK_DIFFUSE_ROUGHNESS_ID 8
+#define SOCK_DIFFUSE_ROUGHNESS_ID 7
 
   /* Panel for Subsurface scattering settings. */
   PanelDeclarationBuilder &sss = b.add_panel("Subsurface"_ustr).default_closed(true);
@@ -118,7 +113,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description(
           "Blend between diffuse surface and subsurface scattering. "
           "Typically should be zero or one (either fully diffuse or subsurface)");
-#define SOCK_SUBSURFACE_WEIGHT_ID 9
+#define SOCK_SUBSURFACE_WEIGHT_ID 8
   sss.add_input<decl::Vector>("Subsurface Radius"_ustr)
       .default_value({1.0f, 0.2f, 0.1f})
       .min(0.0f)
@@ -126,7 +121,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .short_label("Radius")
       .description("Scattering radius per color channel (RGB), multiplied with Scale")
       .usage_by_bool("Thin Wall"_ustr, false);
-#define SOCK_SUBSURFACE_RADIUS_ID 10
+#define SOCK_SUBSURFACE_RADIUS_ID 9
   sss.add_input<decl::Float>("Subsurface Scale"_ustr)
       .default_value(0.005f)
       .min(0.0f)
@@ -135,7 +130,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .short_label("Scale")
       .description("Scale factor of the subsurface scattering radius")
       .usage_by_bool("Thin Wall"_ustr, false);
-#define SOCK_SUBSURFACE_SCALE_ID 11
+#define SOCK_SUBSURFACE_SCALE_ID 10
   sss.add_input<decl::Float>("Subsurface IOR"_ustr)
       .default_value(1.4f)
       .min(1.01f)
@@ -144,7 +139,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .short_label("IOR")
       .description("Index of Refraction (IOR) used for rays that enter the subsurface component")
       .make_available([](bNode &node) { node.custom2 = SHD_SUBSURFACE_RANDOM_WALK_SKIN; });
-#define SOCK_SUBSURFACE_IOR_ID 12
+#define SOCK_SUBSURFACE_IOR_ID 11
   sss.add_input<decl::Float>("Subsurface Anisotropy"_ustr)
       .default_value(0.0f)
       .min(-1.0f)
@@ -162,7 +157,7 @@ static void node_declare(NodeDeclarationBuilder &b)
             return params.bool_input_may_be("Thin Wall"_ustr, true) ||
                    params.node.custom2 != SHD_SUBSURFACE_BURLEY;
           });
-#define SOCK_SUBSURFACE_ANISOTROPY_ID 13
+#define SOCK_SUBSURFACE_ANISOTROPY_ID 12
 
   /* Panel for Specular settings. */
   PanelDeclarationBuilder &spec = b.add_panel("Specular"_ustr).default_closed(true);
@@ -179,7 +174,7 @@ static void node_declare(NodeDeclarationBuilder &b)
           "Adjustment to the Index of Refraction (IOR) to increase or decrease specular intensity "
           "(0.5 means no adjustment, 0 removes all reflections, 1 doubles them at normal "
           "incidence)");
-#define SOCK_SPECULAR_ID 14
+#define SOCK_SPECULAR_ID 13
   spec.add_input<decl::Color>("Specular Tint"_ustr)
       .default_value({1.0f, 1.0f, 1.0f, 1.0f})
       .short_label("Tint")
@@ -187,7 +182,7 @@ static void node_declare(NodeDeclarationBuilder &b)
           "Tint dielectric reflection at normal incidence for artistic control, and metallic "
           "reflection at near-grazing incidence to simulate complex index of refraction")
       .translation_context(BLT_I18NCONTEXT_ID_NODETREE);
-#define SOCK_SPECULAR_TINT_ID 15
+#define SOCK_SPECULAR_TINT_ID 14
   spec.add_input<decl::Float>("Anisotropic"_ustr)
       .default_value(0.0f)
       .min(0.0f)
@@ -197,18 +192,18 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description(
           "Amount of anisotropy for specular reflection. "
           "Higher values give elongated highlights along the tangent direction");
-#define SOCK_ANISOTROPIC_ID 16
+#define SOCK_ANISOTROPIC_ID 15
   spec.add_input<decl::Float>("Anisotropic Rotation"_ustr)
       .default_value(0.0f)
       .min(0.0f)
       .max(1.0f)
       .subtype(PROP_FACTOR)
       .description("Rotates the direction of anisotropy, with 1.0 going full circle");
-#define SOCK_ANISOTROPIC_ROTATION_ID 17
+#define SOCK_ANISOTROPIC_ROTATION_ID 16
   spec.add_input<decl::Vector>("Tangent"_ustr)
       .hide_value()
       .description("Controls the tangent direction for anisotropy");
-#define SOCK_TANGENT_ID 18
+#define SOCK_TANGENT_ID 17
 
   /* Panel for Transmission settings. */
   PanelDeclarationBuilder &transmission = b.add_panel("Transmission"_ustr).default_closed(true);
@@ -219,7 +214,27 @@ static void node_declare(NodeDeclarationBuilder &b)
       .subtype(PROP_FACTOR)
       .short_label("Weight")
       .description("Blend between transmission and other base layer components");
-#define SOCK_TRANSMISSION_WEIGHT_ID 19
+#define SOCK_TRANSMISSION_WEIGHT_ID 18
+  transmission.add_input<decl::Float>("Abbe Number"_ustr)
+      .default_value(0.0f)
+      .min(0.0f)
+      .max(200.0f)
+      .description(
+          "Dispersion: how much the glass splits light into rainbow colors. Lower numbers split "
+          "more: dense flint glass about 30, flint glass 36, diamond 55, water 56, crown glass 59. "
+          "0 turns dispersion off, which renders fastest");
+#define SOCK_ABBE_NUMBER_ID 19
+  transmission.add_input<decl::Float>("Transmission Depth"_ustr)
+      .default_value(0.0f)
+      .min(0.0f)
+      .max(FLT_MAX)
+      .subtype(PROP_DISTANCE)
+      .short_label("Depth")
+      .description(
+          "Distance light travels inside the object before it takes on the full Base Color, so "
+          "thick parts get a deeper color than thin parts. 0 tints the glass at its surface "
+          "instead");
+#define SOCK_TRANSMISSION_DEPTH_ID 20
 
   /* Panel for Coat settings. */
   PanelDeclarationBuilder &coat = b.add_panel("Coat"_ustr).default_closed(true);
@@ -232,7 +247,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description(
           "Controls the intensity of the coat layer, both the reflection and the tinting. "
           "Typically should be zero or one for physically-based materials");
-#define SOCK_COAT_WEIGHT_ID 20
+#define SOCK_COAT_WEIGHT_ID 21
   coat.add_input<decl::Float>("Coat Roughness"_ustr)
       .default_value(0.03f)
       .min(0.0f)
@@ -240,7 +255,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .subtype(PROP_FACTOR)
       .short_label("Roughness")
       .description("The roughness of the coat layer");
-#define SOCK_COAT_ROUGHNESS_ID 21
+#define SOCK_COAT_ROUGHNESS_ID 22
   coat.add_input<decl::Float>("Coat IOR"_ustr)
       .default_value(1.5f)
       .min(1.0f)
@@ -249,7 +264,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description(
           "The Index of Refraction (IOR) of the coat layer "
           "(affects its reflectivity as well as the falloff of coat tinting)");
-#define SOCK_COAT_IOR_ID 22
+#define SOCK_COAT_IOR_ID 23
   coat.add_input<decl::Color>("Coat Tint"_ustr)
       .default_value({1.0f, 1.0f, 1.0f, 1.0f})
       .short_label("Tint")
@@ -258,9 +273,9 @@ static void node_declare(NodeDeclarationBuilder &b)
           "Saturation increases at shallower angles, as the light travels farther "
           "through the medium (depending on the Coat IOR)")
       .translation_context(BLT_I18NCONTEXT_ID_NODETREE);
-#define SOCK_COAT_TINT_ID 23
+#define SOCK_COAT_TINT_ID 24
   coat.add_input<decl::Vector>("Coat Normal"_ustr).short_label("Normal").hide_value();
-#define SOCK_COAT_NORMAL_ID 24
+#define SOCK_COAT_NORMAL_ID 25
 
   /* Panel for Sheen settings. */
   PanelDeclarationBuilder &sheen = b.add_panel("Sheen"_ustr).default_closed(true);
@@ -272,7 +287,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .short_label("Weight")
       .description(
           "Intensity of the sheen layer, which simulates very small fibers on the surface");
-#define SOCK_SHEEN_WEIGHT_ID 25
+#define SOCK_SHEEN_WEIGHT_ID 26
   sheen.add_input<decl::Float>("Sheen Roughness"_ustr)
       .default_value(0.5f)
       .min(0.0f)
@@ -282,13 +297,13 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description(
           "Roughness of the sheen layer. Low and high roughness values produce fuzzy or dusty "
           "appearance, respectively");
-#define SOCK_SHEEN_ROUGHNESS_ID 26
+#define SOCK_SHEEN_ROUGHNESS_ID 27
   sheen.add_input<decl::Color>("Sheen Tint"_ustr)
       .default_value({1.0f, 1.0f, 1.0f, 1.0f})
       .translation_context(BLT_I18NCONTEXT_ID_NODETREE)
       .short_label("Tint")
       .description("Color of the sheen reflection");
-#define SOCK_SHEEN_TINT_ID 27
+#define SOCK_SHEEN_TINT_ID 28
 
   /* Panel for Emission settings. */
   PanelDeclarationBuilder &emis = b.add_panel("Emission"_ustr).default_closed(true);
@@ -296,7 +311,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .default_value({1.0f, 1.0f, 1.0f, 1.0f})
       .short_label("Color")
       .description("Color of light emission from the surface");
-#define SOCK_EMISSION_ID 28
+#define SOCK_EMISSION_ID 29
   emis.add_input<decl::Float>("Emission Strength"_ustr)
       .default_value(0.0)
       .min(0.0f)
@@ -306,7 +321,7 @@ static void node_declare(NodeDeclarationBuilder &b)
           "Strength of the emitted light. A value of 1.0 ensures "
           "that the object in the image has the exact same color as the Emission Color")
       .translation_context(BLT_I18NCONTEXT_AMOUNT);
-#define SOCK_EMISSION_STRENGTH_ID 29
+#define SOCK_EMISSION_STRENGTH_ID 30
 
   /* Panel for Thin Film settings. */
   PanelDeclarationBuilder &film = b.add_panel("Thin Film"_ustr).default_closed(true);
@@ -315,14 +330,38 @@ static void node_declare(NodeDeclarationBuilder &b)
       .min(0.0f)
       .max(100000.0f)
       .subtype(PROP_WAVELENGTH)
-      .description("Thickness of the film in nanometers");
-#define SOCK_THIN_FILM_THICKNESS_ID 30
+      .description(
+          "Thickness of the film in nanometers, on the same scale as OctaneRender's Film Width. "
+          "Thin films go bronze, deep blue, sky blue, gold, magenta, blue and green, then paler "
+          "pinks and greens, fading out towards 2000 nm");
+#define SOCK_THIN_FILM_THICKNESS_ID 31
   film.add_input<decl::Float>("Thin Film IOR"_ustr)
       .default_value(1.33f)
       .min(1.0f)
       .max(1000.0f)
-      .description("Index of refraction (IOR) of the thin film");
-#define SOCK_THIN_FILM_IOR_ID 31
+      .description(
+          "Index of refraction (IOR) of the film. Higher values make the color bands go by faster "
+          "with thickness and change less with the viewing angle");
+#define SOCK_THIN_FILM_IOR_ID 32
+
+  /* Panel for Advanced settings (Albos build). */
+  PanelDeclarationBuilder &advanced = b.add_panel("Advanced"_ustr).default_closed(true);
+  advanced.add_input<decl::Bool>("Thin Wall"_ustr)
+      .default_value(false)
+      .description(
+          "A thin structure with the same material on both sides, useful for modeling thin "
+          "objects such as window, papers and leaves");
+#define SOCK_THIN_WALL_ID 33
+  advanced.add_input<decl::Float>("Shadow Opacity"_ustr)
+      .default_value(1.0f)
+      .min(0.0f)
+      .max(1.0f)
+      .subtype(PROP_FACTOR)
+      .description(
+          "How much the surface blocks light when casting shadows. Lower values let light pass "
+          "straight through for shadows only, brightening the shadows of glass and fine "
+          "detail. What the camera and reflections see is unchanged");
+#define SOCK_SHADOW_OPACITY_ID 34
 }
 
 static void node_shader_init_principled(bNodeTree * /*ntree*/, bNode *node)
@@ -419,6 +458,13 @@ static int node_shader_gpu_bsdf_principled(GPUMaterial *mat,
   if (refraction_might_be_tinted) {
     flag |= GPU_MATFLAG_REFRACTION_MAYBE_COLORED;
   }
+  /* Albos build: a thin film colors the reflection, and the transmission of glass. */
+  if (in[SOCK_THIN_FILM_THICKNESS_ID].socket_not_zero()) {
+    flag |= GPU_MATFLAG_REFLECTION_MAYBE_COLORED;
+    if (use_refract) {
+      flag |= GPU_MATFLAG_REFRACTION_MAYBE_COLORED;
+    }
+  }
   if (use_coat && in[SOCK_COAT_TINT_ID].might_be_tinted()) {
     /* Coat tints lower layers. */
     flag |= GPU_MATFLAG_REFLECTION_MAYBE_COLORED;
@@ -447,13 +493,18 @@ static int node_shader_gpu_bsdf_principled(GPUMaterial *mat,
 
   float use_multi_scatter = (node->custom1 == SHD_GLOSSY_MULTI_GGX) ? 1.0f : 0.0f;
 
+  float film_layer;
+  GPUNodeLink *film_lut = albos_thin_film_lut(mat, &film_layer);
+
   return GPU_stack_link(mat,
                         node,
                         "node_bsdf_principled",
                         in,
                         out,
                         GPU_constant(&use_multi_scatter),
-                        subsurface_random_walk_radius_scale);
+                        subsurface_random_walk_radius_scale,
+                        film_lut,
+                        GPU_constant(&film_layer));
 }
 
 static void node_shader_update_principled(bNodeTree *ntree, bNode *node)

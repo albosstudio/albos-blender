@@ -1171,8 +1171,12 @@ struct SVMNodePrincipledBsdfData {
   /* Thin film. */
   SVMInputFloat thin_film_thickness;
   SVMInputFloat thin_film_ior;
-  /* Thin wall. */
+  /* Transmission (Albos build). */
+  SVMInputFloat abbe_number;
+  SVMInputFloat transmission_depth;
+  /* Advanced. */
   SVMInputInt thin_wall;
+  SVMInputFloat shadow_opacity;
 };
 static_assert(alignof(SVMNodePrincipledBsdfData) <= alignof(uint));
 static_assert(sizeof(SVMNodePrincipledBsdfData) % sizeof(uint) == 0);

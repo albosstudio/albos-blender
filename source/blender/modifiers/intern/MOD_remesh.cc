@@ -6,6 +6,8 @@
  * \ingroup modifiers
  */
 
+#include <algorithm>
+
 #include "MEM_guardedalloc.h"
 
 #include "BLI_math_base.h"
@@ -135,6 +137,8 @@ static Mesh *modify_mesh(ModifierData *md, const ModifierEvalContext *ctx, Mesh 
   if (rmd->mode == MOD_REMESH_TRIANGLE) {
     geometry::TriangleRemeshParams params;
     params.edge_length = rmd->edge_length;
+    /* Shared with Voxel mode's Adaptivity. */
+    params.adaptivity = std::clamp(rmd->adaptivity, 0.0f, 1.0f);
     params.iterations = rmd->iterations;
     params.smoothing = rmd->smoothing;
     params.keep_sharp = (rmd->flag & MOD_REMESH_KEEP_SHARP) != 0;
@@ -253,6 +257,7 @@ static void panel_draw(const bContext * /*C*/, Panel *panel)
   ui::Layout &col = layout.column(false);
   if (mode == MOD_REMESH_TRIANGLE) {
     col.prop(ptr, "edge_length", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    col.prop(ptr, "adaptivity", UI_ITEM_NONE, std::nullopt, ICON_NONE);
     col.prop(ptr, "iterations", UI_ITEM_NONE, std::nullopt, ICON_NONE);
     col.prop(ptr, "smoothing", UI_ITEM_NONE, std::nullopt, ICON_NONE);
     layout.prop(ptr, "use_keep_sharp", UI_ITEM_NONE, std::nullopt, ICON_NONE);

@@ -152,8 +152,8 @@ KERNEL_STRUCT_MEMBER(film, int, use_approximate_shadow_catcher)
 KERNEL_STRUCT_MEMBER(film, int, pass_guiding_color)
 KERNEL_STRUCT_MEMBER(film, int, pass_guiding_probability)
 KERNEL_STRUCT_MEMBER(film, int, pass_guiding_avg_roughness)
-/* Padding. */
-KERNEL_STRUCT_MEMBER(film, int, pad1)
+/* Albos build: photon caustics pass. */
+KERNEL_STRUCT_MEMBER(film, int, pass_caustics)
 KERNEL_STRUCT_END(KernelFilm)
 
 /* Integrator. */
@@ -235,6 +235,19 @@ KERNEL_STRUCT_MEMBER(integrator, int, use_surface_guiding)
 KERNEL_STRUCT_MEMBER(integrator, int, use_volume_guiding)
 KERNEL_STRUCT_MEMBER(integrator, int, use_guiding_direct_light)
 KERNEL_STRUCT_MEMBER(integrator, int, use_guiding_mis_weights)
+/* Albos build: photon caustics. */
+KERNEL_STRUCT_MEMBER(integrator, int, use_photon_caustics)
+KERNEL_STRUCT_MEMBER(integrator, int, photon_num_emitters)
+KERNEL_STRUCT_MEMBER(integrator, int, photon_capacity)
+KERNEL_STRUCT_MEMBER(integrator, int, photon_grid_size)
+KERNEL_STRUCT_MEMBER(integrator, float, photon_radius)
+KERNEL_STRUCT_MEMBER(integrator, float, photon_inv_cell_size)
+KERNEL_STRUCT_MEMBER(integrator, int, photon_per_sample)
+KERNEL_STRUCT_MEMBER(integrator, int, photon_samples_per_pass)
+KERNEL_STRUCT_MEMBER(integrator, int, photon_max_bounce)
+KERNEL_STRUCT_MEMBER(integrator, int, photon_world)
+KERNEL_STRUCT_MEMBER(integrator, int, photon_pad1)
+KERNEL_STRUCT_MEMBER(integrator, int, photon_pad2)
 KERNEL_STRUCT_MEMBER(integrator, int, pad1)
 
 KERNEL_STRUCT_MEMBER(integrator, float2, pixel_jitter)

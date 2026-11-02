@@ -435,6 +435,8 @@ void IMB_colormanagement_working_space_check(Main *bmain,
 
 void IMB_colormanagement_working_space_init_default(Main *bmain);
 void IMB_colormanagement_working_space_init_startup(Main *bmain);
+/** Albos build: convert the factory startup file to the ACEScg working space. */
+void IMB_colormanagement_working_space_convert_startup_to_acescg(Main *bmain);
 void IMB_colormanagement_working_space_convert(Main *bmain,
                                                const float3x3 &current_scene_linear_to_xyz,
                                                const float3x3 &new_xyz_to_scene_linear,

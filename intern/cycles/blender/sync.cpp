@@ -380,6 +380,12 @@ void BlenderSync::sync_integrator(blender::ViewLayer &b_view_layer,
 
   integrator->set_caustics_reflective(get_boolean(cscene, "caustics_reflective"));
   integrator->set_caustics_refractive(get_boolean(cscene, "caustics_refractive"));
+
+  /* Albos build: photon caustics. */
+  integrator->set_use_photon_caustics(get_boolean(cscene, "use_photon_caustics"));
+  integrator->set_photon_count(get_int(cscene, "caustic_photons"));
+  integrator->set_photon_radius(get_float(cscene, "caustic_blur_radius"));
+  integrator->set_photon_depth(get_int(cscene, "caustic_photon_depth"));
   integrator->set_filter_glossy(get_float(cscene, "blur_glossy"));
 
   integrator->set_use_pixel_jitter(get_boolean(cscene, "use_pixel_jitter"));
@@ -775,6 +781,7 @@ static bool get_known_pass_type(blender::RenderPass &b_pass, PassType &type, Pas
   MAP_PASS("Emission", PASS_EMISSION, false);
   MAP_PASS("Environment", PASS_BACKGROUND, false);
   MAP_PASS("Ambient Occlusion", PASS_AO, false);
+  MAP_PASS("Caustics", PASS_CAUSTICS, false);
 
   MAP_PASS("BakePrimitive", PASS_BAKE_PRIMITIVE, false);
   MAP_PASS("BakeSeed", PASS_BAKE_SEED, false);

@@ -2,6 +2,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include "gpu_shader_common_math.glsl"
+#include "gpu_shader_material_thin_film_lib.glsl"
 #include "gpu_shader_math_vector_safe_lib.glsl"
 #include "gpu_shader_utildefines_lib.glsl"
 
@@ -14,6 +16,8 @@ void node_bsdf_glass(float4 color,
                      float thin_film_thickness,
                      float thin_film_ior,
                      const float do_multiscatter,
+                     sampler1DArray film_lut,
+                     float film_layer,
                      Closure &result)
 {
   color = max(color, float4(0.0f));
@@ -26,15 +30,23 @@ void node_bsdf_glass(float4 color,
 
   float2 bsdf = bsdf_lut(NV, roughness, ior, do_multiscatter != 0.0f);
 
+  /* Albos build: thin film, as in Cycles. */
+  float3 reflectance = float3(bsdf.x);
+  float3 transmittance = float3(bsdf.y);
+  thin_film_dielectric_apply(
+      thin_film_thickness, thin_film_ior, NV, film_lut, film_layer, reflectance, transmittance);
+
   ClosureReflection reflection_data;
-  reflection_data.weight = bsdf.x * weight;
-  reflection_data.color = color.rgb;
+  const float reflection_max = math_reduce_max(reflectance);
+  reflection_data.weight = weight * reflection_max;
+  reflection_data.color = color.rgb * safe_divide(reflectance, reflection_max);
   reflection_data.N = N;
   reflection_data.roughness = roughness;
 
   ClosureRefraction refraction_data;
-  refraction_data.weight = bsdf.y * weight;
-  refraction_data.color = color.rgb;
+  const float transmission_max = math_reduce_max(transmittance);
+  refraction_data.weight = weight * transmission_max;
+  refraction_data.color = color.rgb * safe_divide(transmittance, transmission_max);
   refraction_data.N = N;
   refraction_data.roughness = roughness;
   refraction_data.ior = ior;

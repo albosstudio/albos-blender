@@ -40,6 +40,7 @@ class PathTraceWorkCPU : public PathTraceWork {
                       const int start_sample,
                       const int samples_num,
                       const int sample_offset) override;
+  void trace_photons(const int num_photons, const int pass) override;
 
   void copy_to_display(PathTraceDisplay *display,
                        PassMode pass_mode,

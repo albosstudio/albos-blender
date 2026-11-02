@@ -99,6 +99,7 @@ principled_bsdf_emission(KernelGlobals kg,
                          const ccl_global SVMNodePrincipledBsdfData &data,
                          const float3 N,
                          const bool reflective_caustics,
+                         const PathRayVisibility ray_visibility,
                          const uint32_t path_flag,
                          const float mix_weight)
 {
@@ -111,6 +112,30 @@ principled_bsdf_emission(KernelGlobals kg,
   if (alpha < 1.0f) {
     bsdf_transparent_setup(sd, weight * (1.0f - alpha), path_flag);
     weight *= alpha;
+  }
+
+  /* Shadow Opacity: shadow rays partly pass straight through the surface. Camera and indirect
+   * rays see it as usual. */
+  if (ray_visibility & PATH_RAY_VISIBILITY_SHADOW) {
+    const float shadow_opacity = saturatef(stack_load(stack, data.shadow_opacity));
+    if (shadow_opacity < 1.0f) {
+      bsdf_transparent_setup(sd, weight * (1.0f - shadow_opacity), path_flag);
+      weight *= shadow_opacity;
+    }
+  }
+
+  /* Transmission Depth: light inside the object takes on the base color after travelling this
+   * distance (Beer-Lambert absorption). Applied where the light leaves through the far side,
+   * where the ray length is the distance travelled inside. */
+  if ((sd->flag & SD_BACKFACING) && (ray_visibility & PATH_RAY_VISIBILITY_TRANSMIT)) {
+    const float transmission_depth = fmaxf(stack_load(stack, data.transmission_depth), 0.0f);
+    if (transmission_depth > 0.0f && !stack_load(stack, data.thin_wall) &&
+        saturatef(stack_load(stack, data.transmission_weight)) > CLOSURE_WEIGHT_CUTOFF)
+    {
+      const Spectrum base_color = min(
+          rgb_to_spectrum(max(stack_load(stack, data.base_color), zero_float3())), one_spectrum());
+      weight *= power(base_color, sd->ray_length / transmission_depth);
+    }
   }
 
   /* First layer: Sheen */
@@ -262,7 +287,8 @@ ccl_device
     const bool reflective_caustics = true;
 #endif
 
-    principled_bsdf_emission(kg, sd, stack, data, N, reflective_caustics, path_flag, mix_weight);
+    principled_bsdf_emission(
+        kg, sd, stack, data, N, reflective_caustics, ray_visibility, path_flag, mix_weight);
 
     return offset;
   }
@@ -286,7 +312,7 @@ ccl_device
 #endif
 
       Spectrum weight = principled_bsdf_emission(
-          kg, sd, stack, data, N, reflective_caustics, path_flag, mix_weight);
+          kg, sd, stack, data, N, reflective_caustics, ray_visibility, path_flag, mix_weight);
 
       const Spectrum base_color = rgb_to_spectrum(
           max(stack_load(stack, data.base_color), zero_float3()));
@@ -364,7 +390,7 @@ ccl_device
       const float transmission_weight = saturatef(stack_load(stack, data.transmission_weight));
       if (transmission_weight > CLOSURE_WEIGHT_CUTOFF) {
         if (reflective_caustics || refractive_caustics) {
-          FresnelThinFilm thinfilm = {thinfilm_thickness, thinfilm_ior};
+          const FresnelThinFilm thinfilm = {thinfilm_thickness, thinfilm_ior};
 
           if (thin_wall) {
             Spectrum reflectance, transmittance;
@@ -393,21 +419,43 @@ ccl_device
                                     nullptr;
 
             if (bsdf && fresnel) {
+              /* Dispersion: the path's wavelength sets the IOR. A path without one yet uses this
+               * point's candidate, and its transmission takes that wavelength's color. An Abbe
+               * number of 0 turns dispersion off completely. */
+              float glass_ior = ior;
+              Spectrum spectral_weight = one_spectrum();
+              const float abbe_number = fmaxf(stack_load(stack, data.abbe_number), 0.0f);
+              if (abbe_number > 0.0f) {
+                float lambda = sd->wavelength;
+                if (lambda == 0.0f && sd->wavelength_candidate > 0.0f) {
+                  lambda = sd->wavelength_candidate;
+                  spectral_weight = albos_wavelength_weight(kg, lambda);
+                  sd->wavelength_pending = lambda;
+                }
+                if (lambda > 0.0f) {
+                  glass_ior = albos_dispersion_ior(
+                      ior, albos_abbe_to_cauchy_b(ior, abbe_number), lambda);
+                }
+              }
+
+              /* With a Transmission Depth, the color comes from absorption inside the object
+               * instead of at its surface. */
+              const Spectrum surface_tint = (stack_load(stack, data.transmission_depth) > 0.0f) ?
+                                                one_spectrum() :
+                                                sqrt(clamped_base_color);
+
               const bool backfacing = (sd->flag & SD_BACKFACING);
               bsdf->N = valid_reflection_N;
               bsdf->T = zero_float3();
 
               bsdf->alpha_x = bsdf->alpha_y = sqr(roughness);
-              bsdf->ior = backfacing ? 1.0f / ior : ior;
-              if (backfacing) {
-                adjust_thin_film_ior_at_backface(thinfilm.ior, bsdf->ior);
-              }
+              bsdf->ior = backfacing ? 1.0f / glass_ior : glass_ior;
 
-              *fresnel = generalized_schlick_setup(ior,
+              *fresnel = generalized_schlick_setup(glass_ior,
                                                    reflective_caustics,
                                                    refractive_caustics,
                                                    specular_tint,
-                                                   sqrt(clamped_base_color),
+                                                   surface_tint,
                                                    thinfilm);
 
               /* setup bsdf */
@@ -416,6 +464,8 @@ ccl_device
                                         CLOSURE_BSDF_MICROFACET_MULTI_GGX_GLASS_ID);
               bsdf_microfacet_setup_fresnel_generalized_schlick(
                   kg, bsdf, sd->wi, fresnel, is_multiggx);
+              /* After the setup, so energy compensation sees the plain tint. Averages to 1. */
+              fresnel->transmission_tint *= spectral_weight;
             }
           }
         }
@@ -825,7 +875,7 @@ ccl_device
         fresnel->transmission_tint = refractive_caustics ? rgb_to_spectrum(color) :
                                                            zero_spectrum();
         fresnel->thin_film.thickness = thinfilm_thickness;
-        fresnel->thin_film.ior = (sd->flag & SD_BACKFACING) ? thinfilm_ior / ior : thinfilm_ior;
+        fresnel->thin_film.ior = thinfilm_ior;
         /* setup bsdf */
         if (type == CLOSURE_BSDF_MICROFACET_BECKMANN_GLASS_ID) {
           sd->flag |= bsdf_microfacet_beckmann_glass_setup(bsdf);

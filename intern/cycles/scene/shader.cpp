@@ -50,6 +50,8 @@ NODE_DEFINE(Shader)
 
   SOCKET_BOOLEAN(use_transparent_shadow, "Use Transparent Shadow", true);
   SOCKET_BOOLEAN(use_bump_map_correction, "Bump Map Correction", true);
+  SOCKET_BOOLEAN(cast_caustics, "Cast Caustics", false);
+  SOCKET_FLOAT(caustic_intensity, "Caustic Intensity", 1.0f);
 
   static NodeEnum volume_sampling_method_enum;
   volume_sampling_method_enum.insert("distance", VOLUME_SAMPLING_DISTANCE);
@@ -452,7 +454,7 @@ bool Shader::need_update_geometry() const
 
 /* Shader Manager */
 
-ShaderManager::ShaderManager() : thin_film_table_offset_(TABLE_OFFSET_INVALID)
+ShaderManager::ShaderManager()
 {
   update_flags = UPDATE_ALL;
 
@@ -699,9 +701,28 @@ void ShaderManager::device_update_common(Device * /*device*/,
     const uint32_t cryptomatte_id = util_murmur_hash3(
         shader->name.c_str(), shader->name.length(), 0);
 
+    /* Dispersion needs a wavelength per path. Only shaders that can disperse pay for it. */
+    bool use_dispersion = false;
+    if (shader->graph) {
+      for (ShaderNode *node : shader->graph->nodes) {
+        if (node->type == PrincipledBsdfNode::get_node_type()) {
+          PrincipledBsdfNode *principled = static_cast<PrincipledBsdfNode *>(node);
+          if (principled->input("Abbe Number")->link || principled->get_abbe_number() > 0.0f) {
+            use_dispersion = true;
+          }
+        }
+      }
+    }
+
     /* regular shader */
     kshader->flags = flag;
     kshader->pass_id = shader->get_pass_id();
+    kshader->use_dispersion = use_dispersion;
+    /* Photon caustics, from the material settings. */
+    kshader->use_caustic_photons = shader->get_cast_caustics();
+    kshader->caustic_intensity = shader->get_cast_caustics() ?
+                                     max(shader->get_caustic_intensity(), 0.0f) :
+                                     1.0f;
     kshader->constant_emission[0] = shader->emission_estimate.x;
     kshader->constant_emission[1] = shader->emission_estimate.y;
     kshader->constant_emission[2] = shader->emission_estimate.z;
@@ -722,11 +743,6 @@ void ShaderManager::device_update_common(Device * /*device*/,
   ktables->sheen_ltc = ensure_bsdf_table(dscene, scene, table_sheen_ltc);
   ktables->ggx_gen_schlick_ior_s = ensure_bsdf_table(dscene, scene, table_ggx_gen_schlick_ior_s);
   ktables->ggx_gen_schlick_s = ensure_bsdf_table(dscene, scene, table_ggx_gen_schlick_s);
-
-  if (thin_film_table_offset_ == TABLE_OFFSET_INVALID) {
-    thin_film_table_offset_ = scene->lookup_tables->add_table(dscene, thin_film_table);
-  }
-  dscene->data.tables.thin_film_table = (int)thin_film_table_offset_;
 
   /* integrator */
   KernelIntegrator *kintegrator = &dscene->data.integrator;
@@ -753,8 +769,6 @@ void ShaderManager::device_free_common(Device * /*device*/, DeviceScene *dscene,
     scene->lookup_tables->remove_table(&entry.second);
   }
   bsdf_tables.clear();
-  scene->lookup_tables->remove_table(&thin_film_table_offset_);
-  thin_film_table_offset_ = TABLE_OFFSET_INVALID;
 
   dscene->shaders.free();
 }
@@ -929,69 +943,6 @@ bool ShaderManager::need_update() const
   return update_flags != UPDATE_NONE;
 }
 
-void ShaderManager::compute_thin_film_table(const Transform &xyz_to_rgb)
-{
-  /* Our implementation of Thin Film Fresnel is based on
-   * "A Practical Extension to Microfacet Theory for the Modeling of Varying Iridescence"
-   * by Laurent Belcour and Pascal Barla
-   * (https://belcour.github.io/blog/research/publication/2017/05/01/brdf-thin-film.html).
-   *
-   * The idea there is that for a naive implementation of Thin Film interference, you'd compute
-   * the reflectivity for a given wavelength using Airy summation, and then numerically integrate
-   * the product of this reflectivity function and the Color Matching Functions of the colorspace
-   * you're working in to obtain the RGB (or XYZ) values.
-   * However, this integration would require too many evaluations to be practical.
-   * Therefore, they reformulate the computation as a rapidly converging series involving the
-   * Fourier transform of the CMFs.
-   *
-   * Specifically, we need to:
-   * - Compute the RGB CMFs from the XYZ CMFs using the working color space's XYZ-to-RGB matrix
-   * - Resample the RGB CMFs to be parametrized by frequency instead of wavelength as usual
-   * - Compute the FFT of the CMFs
-   * - Store the result as a LUT
-   * - Look up the values for each channel at runtime based on the optical path difference and
-   *   phase shift.
-   *
-   * Computing an FFT here would be annoying, so we'd like to precompute it, but we only know
-   * the XYZ-to-RGB matrix at runtime. Luckily, both resampling and FFT are linear operations,
-   * so we can precompute the FFT of the resampled XYZ CMFs and then multiply each entry with
-   * the XYZ-to-RGB matrix to get the RGB LUT.
-   *
-   * That's what this function does: We load the precomputed values, convert to RGB, normalize
-   * the result to make the DC term equal to 1, and then store that into the final table that's
-   * used by the kernel.
-   */
-  assert(sizeof(table_thin_film_cmf) == 6 * THIN_FILM_TABLE_SIZE * sizeof(float));
-  thin_film_table.resize(6 * THIN_FILM_TABLE_SIZE);
-
-  float3 normalization;
-  for (int i = 0; i < THIN_FILM_TABLE_SIZE; i++) {
-    const float *table_row = table_thin_film_cmf[i];
-    /* Load precomputed resampled Fourier-transformed XYZ CMFs. */
-    const float3 xyzReal = make_float3(table_row[0], table_row[1], table_row[2]);
-    const float3 xyzImag = make_float3(table_row[3], table_row[4], table_row[5]);
-
-    /* Linearly combine precomputed data to produce the RGB equivalents. Works since both
-     * resampling and Fourier transformation are linear operations. */
-    const float3 rgbReal = transform_direction(&xyz_to_rgb, xyzReal);
-    const float3 rgbImag = transform_direction(&xyz_to_rgb, xyzImag);
-
-    /* We normalize all entries by the first element. Since that is the DC component, it normalizes
-     * the CMF (in non-Fourier space) to an area of 1. */
-    if (i == 0) {
-      normalization = 1.0f / rgbReal;
-    }
-
-    /* Store in lookup table. */
-    thin_film_table[i + 0 * THIN_FILM_TABLE_SIZE] = rgbReal.x * normalization.x;
-    thin_film_table[i + 1 * THIN_FILM_TABLE_SIZE] = rgbReal.y * normalization.y;
-    thin_film_table[i + 2 * THIN_FILM_TABLE_SIZE] = rgbReal.z * normalization.z;
-    thin_film_table[i + 3 * THIN_FILM_TABLE_SIZE] = rgbImag.x * normalization.x;
-    thin_film_table[i + 4 * THIN_FILM_TABLE_SIZE] = rgbImag.y * normalization.y;
-    thin_film_table[i + 5 * THIN_FILM_TABLE_SIZE] = rgbImag.z * normalization.z;
-  }
-}
-
 void ShaderManager::init_xyz_transforms()
 {
   const Transform xyz_to_rgb = ColorSpaceManager::get_xyz_to_scene_linear_rgb();
@@ -1018,8 +969,6 @@ void ShaderManager::init_xyz_transforms()
   const Transform rgb_to_xyz = transform_inverse(xyz_to_rgb);
   rgb_to_y = make_float3(rgb_to_xyz.y);
   white_xyz = transform_direction(&rgb_to_xyz, one_float3());
-
-  compute_thin_film_table(xyz_to_rgb);
 }
 
 size_t ShaderManager::ensure_bsdf_table_impl(DeviceScene *dscene,

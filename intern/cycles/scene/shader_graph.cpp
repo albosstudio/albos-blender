@@ -1203,7 +1203,8 @@ int ShaderGraph::get_num_closures()
       num_closures += 2;
     }
     else if (CLOSURE_IS_PRINCIPLED(closure_type)) {
-      num_closures += 12;
+      /* 12 layers, plus the Shadow Opacity transparency closure. */
+      num_closures += 13;
     }
     else if (CLOSURE_IS_VOLUME(closure_type)) {
       /* TODO(sergey): Verify this is still needed, since we have special minimized volume

@@ -214,6 +214,10 @@ class LightManager {
   void device_update(Device *device, DeviceScene *dscene, Scene *scene, Progress &progress);
   void device_free(Device *device, DeviceScene *dscene, const bool free_background = true);
 
+  /* Albos build: photon caustics. Pairs lights with the objects that cast caustics and
+   * allocates photon storage. Runs after the lights and the integrator are updated. */
+  void device_update_photons(DeviceScene *dscene, Scene *scene);
+
   void tag_update(Scene *scene, const uint32_t flag);
 
   bool need_update() const;

@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include "gpu_shader_material_thin_film_lib.glsl"
 #include "gpu_shader_math_vector_safe_lib.glsl"
 #include "gpu_shader_utildefines_lib.glsl"
 
@@ -35,6 +36,8 @@ void node_bsdf_metallic(float4 base_color,
                         float thin_film_ior,
                         const float do_multiscatter,
                         const float use_complex_ior,
+                        sampler1DArray film_lut,
+                        float film_layer,
                         Closure &result)
 {
   float3 F0 = base_color.rgb;
@@ -62,7 +65,9 @@ void node_bsdf_metallic(float4 base_color,
 
   float3 metallic_brdf;
   brdf_f82_tint_lut(F0, F82, NV, roughness, do_multiscatter != 0.0f, metallic_brdf);
-  reflection_data.color = metallic_brdf;
+  /* Albos build: thin film, as in Cycles. */
+  reflection_data.color = thin_film_conductor_apply(
+      metallic_brdf, thin_film_thickness, thin_film_ior, NV, film_lut, film_layer);
   reflection_data.weight = weight;
 
   result = closure_eval(reflection_data);

@@ -133,13 +133,19 @@ DeviceInfo blender_device_info(blender::UserDef &b_preferences,
 
     /* Match device preferences and available devices. */
     vector<DeviceInfo> used_devices;
+    bool has_saved_gpu_entry = false;
     blender::CollectionPropertyIterator rna_iter;
     for (RNA_collection_begin(&cpreferences, "devices", &rna_iter); rna_iter.valid;
          RNA_property_collection_next(&rna_iter))
     {
       blender::PointerRNA device = rna_iter.ptr;
+      const string id = get_string(device, "id");
+      for (const DeviceInfo &info : devices) {
+        if (info.id == id && info.type != DEVICE_CPU) {
+          has_saved_gpu_entry = true;
+        }
+      }
       if (get_boolean(device, "use")) {
-        const string id = get_string(device, "id");
         for (const DeviceInfo &info : devices) {
           if (info.id == id) {
             used_devices.push_back(info);
@@ -149,6 +155,17 @@ DeviceInfo blender_device_info(blender::UserDef &b_preferences,
       }
     }
     blender::RNA_property_collection_end(&rna_iter);
+
+    /* Albos build: the device list in the preferences is only filled in once the System tab
+     * is opened. Until then, use every GPU of the chosen type, so a fresh install renders on
+     * the GPU straight away. */
+    if (!has_saved_gpu_entry) {
+      for (const DeviceInfo &info : devices) {
+        if (info.type != DEVICE_CPU) {
+          used_devices.push_back(info);
+        }
+      }
+    }
 
     if (!used_devices.empty()) {
       const int threads = blender_device_threads(b_scene);

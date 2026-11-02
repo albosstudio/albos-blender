@@ -241,6 +241,8 @@ enum eSubsurfAdaptiveSpace : short {
 enum eSubsurfModifierType : short {
   SUBSURF_TYPE_CATMULL_CLARK = 0,
   SUBSURF_TYPE_SIMPLE = 1,
+  /** Albos build: Loop subdivision, for triangle meshes. */
+  SUBSURF_TYPE_LOOP = 2,
 };
 
 enum eSubsurfUVSmooth : short {

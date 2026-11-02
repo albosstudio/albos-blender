@@ -215,6 +215,7 @@ def list_render_passes(scene, srl):
     if srl.use_pass_environment:           yield (n_("Environment"),           "RGB",  'COLOR')
     if srl.use_pass_ambient_occlusion:     yield (n_("Ambient Occlusion"),     "RGB",  'COLOR')
     if crl.use_pass_shadow_catcher:        yield (n_("Shadow Catcher"),        "RGB",  'COLOR')
+    if crl.use_pass_caustics:              yield (n_("Caustics"),              "RGB",  'COLOR')
     # autopep8: on
 
     # Debug passes.

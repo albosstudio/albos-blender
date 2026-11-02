@@ -7,6 +7,7 @@
 #include "kernel/film/light_passes.h"
 
 #include "kernel/integrator/path_state.h"
+#include "kernel/integrator/photon.h"
 #include "kernel/integrator/state_flow.h"
 #include "kernel/light/light.h"
 #include "kernel/light/sample.h"
@@ -24,6 +25,11 @@ ccl_device_inline ShaderEvalResult integrate_light_forward(
   integrator_state_read_isect(state, &isect);
 
   guiding_record_light_surface_segment(kg, state, &isect);
+
+  /* Photon caustics: lamp light reaching this path is already in the photons. */
+  if (photon_path_skips_lamps(kg, state)) {
+    return SHADER_EVAL_EMPTY;
+  }
 
   const float3 ray_P = INTEGRATOR_STATE(state, ray, P);
   const float3 ray_D = INTEGRATOR_STATE(state, ray, D);

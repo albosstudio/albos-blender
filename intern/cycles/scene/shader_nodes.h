@@ -584,6 +584,9 @@ class PrincipledBsdfNode : public BsdfBaseNode {
   NODE_SOCKET_API(float, surface_mix_weight)
   NODE_SOCKET_API(float, thin_film_thickness)
   NODE_SOCKET_API(float, thin_film_ior)
+  NODE_SOCKET_API(float, abbe_number)
+  NODE_SOCKET_API(float, transmission_depth)
+  NODE_SOCKET_API(float, shadow_opacity)
 
  public:
   void attributes(Shader *shader, AttributeRequestSet *attributes) override;

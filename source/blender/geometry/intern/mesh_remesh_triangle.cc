@@ -79,6 +79,17 @@ Mesh *mesh_remesh_triangle(const Mesh &mesh,
     }
   }
 
+  Vector<int2> hard_pairs;
+  if (!params.hard_edges.is_empty()) {
+    const Span<int2> edges = mesh.edges();
+    BLI_assert(params.hard_edges.size() == edges.size());
+    for (const int i : edges.index_range()) {
+      if (params.hard_edges[i]) {
+        hard_pairs.append(edges[i]);
+      }
+    }
+  }
+
   isotropic_remesh::Input input;
   input.positions = reinterpret_cast<const float(*)[3]>(positions.data());
   input.verts_num = int(positions.size());
@@ -86,9 +97,12 @@ Mesh *mesh_remesh_triangle(const Mesh &mesh,
   input.tris_num = int(tris.size());
   input.sharp_edges = reinterpret_cast<const int(*)[2]>(sharp_pairs.data());
   input.sharp_edges_num = int(sharp_pairs.size());
+  input.hard_edges = reinterpret_cast<const int(*)[2]>(hard_pairs.data());
+  input.hard_edges_num = int(hard_pairs.size());
 
   isotropic_remesh::Params remesh_params;
   remesh_params.edge_length = params.edge_length;
+  remesh_params.adaptivity = params.adaptivity;
   remesh_params.iterations = params.iterations;
   remesh_params.smoothing = params.smoothing;
   remesh_params.keep_sharp = params.keep_sharp;

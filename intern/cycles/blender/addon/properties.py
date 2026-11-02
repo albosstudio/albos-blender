@@ -225,6 +225,8 @@ enum_view3d_shading_render_pass = (
     ('VOLUME_DIRECT', "Volume Direct", "Show the Volume Direct render pass"),
     ('VOLUME_INDIRECT', "Volume Indirect", "Show the Volume Indirect render pass"),
 
+    ('CAUSTICS', "Caustics", "Show the photon caustics render pass"),
+
     ('', "Data", ""),
 
     ('POSITION', "Position", "Show the Position render pass"),
@@ -652,6 +654,43 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         name="Refractive Caustics",
         description="Use refractive caustics, resulting in a brighter image (more noise but added realism)",
         default=True,
+    )
+
+    # Albos build: photon caustics.
+    use_photon_caustics: BoolProperty(
+        name="Photon Caustics",
+        description="Render caustics with photons sent out from the lights and the world, for "
+        "materials with Cast Caustics enabled (Material > Settings > Caustics). Gives clean, sharp "
+        "caustics in far fewer samples",
+        default=False,
+    )
+    caustic_photons: IntProperty(
+        name="Photons",
+        description="Photons sent out from the lights every sample. More gives smoother caustics "
+        "in fewer samples, but each sample takes longer",
+        min=1000, max=8388608,
+        soft_min=10000, soft_max=4000000,
+        default=1000000,
+    )
+    caustic_blur_radius: FloatProperty(
+        name="Blur Radius",
+        description="Distance over which photons are blurred together at the start of the render. "
+        "It shrinks a little every sample, so caustics get sharper as the render goes on. "
+        "Smaller gives sharper but noisier caustics, larger gives smoother but softer ones. "
+        "Depends on the scene scale",
+        min=0.00001, max=10.0,
+        soft_min=0.0005, soft_max=0.1,
+        default=0.01,
+        precision=4,
+        subtype='DISTANCE',
+    )
+    caustic_photon_depth: IntProperty(
+        name="Photon Depth",
+        description="Most times a photon can bounce through or off caustic-casting materials. "
+        "A glass ball needs 2 (in and out), glass inside glass or water in a glass needs more",
+        min=1, max=64,
+        soft_max=32,
+        default=8,
     )
 
     blur_glossy: FloatProperty(
@@ -1181,6 +1220,16 @@ class CyclesCameraSettings(bpy.types.PropertyGroup):
         soft_max=10.0,
         default=1.0,
     )
+    spherical_aberration_strength: FloatProperty(
+        name="Strength",
+        description="How obvious the Spherical Aberration effect is. Blends between a plain "
+        "flat disc (0) and the full effect (1): at 0.5 half the light forms the "
+        "soap-bubble ring and half a flat disc, so the ring stays just as sharp but less "
+        "pronounced. Exposure stays constant and it adds no render noise",
+        min=0.0, max=1.0,
+        default=1.0,
+        subtype='FACTOR',
+    )
     bokeh_roundness: FloatProperty(
         name="Bokeh Roundness",
         description="Bends the flat sides of the aperture blades outward into arcs. "
@@ -1189,24 +1238,6 @@ class CyclesCameraSettings(bpy.types.PropertyGroup):
         min=0.0, max=1.0,
         default=0.0,
         subtype='FACTOR',
-    )
-    bokeh_edge: FloatProperty(
-        name="Bokeh Edge",
-        description="Adds a bright rim to out-of-focus highlights while keeping their centre "
-        "lit. Low values give a broad glow, high values a thin bright ring. "
-        "Exposure stays constant",
-        min=0.0, max=50.0,
-        soft_max=10.0,
-        default=0.0,
-    )
-    edge_tint: FloatVectorProperty(
-        name="Edge Tint",
-        description="Colour of the Bokeh Edge rim. Normalized per channel, so a coloured "
-        "rim does not shift the overall colour of the image",
-        subtype='COLOR',
-        size=3,
-        min=0.0, soft_max=1.0,
-        default=(1.0, 1.0, 1.0),
     )
     optical_vignetting: FloatProperty(
         name="Optical Vignetting",
@@ -1230,6 +1261,19 @@ class CyclesCameraSettings(bpy.types.PropertyGroup):
         "the edges instead of being cropped. 0 is off",
         min=0.0, max=2.0,
         default=0.0,
+    )
+    use_bokeh_image: BoolProperty(
+        name="Bokeh Image",
+        description="Use an image as the aperture shape. Bright parts of the image let light "
+        "through and its colors tint the bokeh. Replaces the blade shape and spherical "
+        "aberration. Exposure stays constant",
+        default=False,
+    )
+    bokeh_image: PointerProperty(
+        name="Bokeh Image",
+        description="Image of the aperture shape, seen from the front of the lens. It is "
+        "fitted inside the aperture, so its longest side spans the full aperture",
+        type=bpy.types.Image,
     )
 
     @classmethod
@@ -1281,6 +1325,23 @@ class CyclesMaterialSettings(bpy.types.PropertyGroup):
                     "(lower values give more accurate and detailed results, but also increased render time)",
         default=1.0,
         min=0.001, max=1000.0, soft_min=0.1, soft_max=10.0, precision=4
+    )
+
+    # Albos build: photon caustics.
+    cast_caustics: BoolProperty(
+        name="Cast Caustics",
+        description="Light going through or reflecting off this material makes photon caustics on "
+        "the surfaces around it. Works with any surface (Principled, Glass, Metallic...) and "
+        "picks up the color of the material's volume. Needs Photon Caustics on in the render "
+        "settings (Light Paths > Caustics)",
+        default=False,
+    )
+    caustic_intensity: FloatProperty(
+        name="Caustic Intensity",
+        description="Brightness of the photon caustics this material makes. 1.0 is physically "
+        "correct, higher values make them stronger and lower values fainter",
+        default=1.0,
+        min=0.0, max=1000.0, soft_max=10.0,
     )
 
     @classmethod
@@ -1339,6 +1400,15 @@ class CyclesLightSettings(bpy.types.PropertyGroup):
 
 class CyclesWorldSettings(bpy.types.PropertyGroup):
     __slots__ = ()
+
+    # Albos build: photon caustics.
+    cast_caustic_photons: BoolProperty(
+        name="Caustic Photons",
+        description="The world sends photons for Photon Caustics, so HDRIs and sky textures make "
+        "caustics through materials with Cast Caustics enabled. Turn off to leave world caustics "
+        "to path tracing",
+        default=True,
+    )
 
     is_caustics_light: BoolProperty(
         name="Shadow Caustics",
@@ -1638,6 +1708,14 @@ class CyclesRenderLayerSettings(bpy.types.PropertyGroup):
         default=False,
         update=update_render_passes,
     )
+    # Albos build: photon caustics.
+    use_pass_caustics: BoolProperty(
+        name="Caustics",
+        description="Deliver the photon caustics pass. The light it holds is also in the Combined "
+        "pass, so Combined minus Caustics gives the image without them",
+        default=False,
+        update=update_render_passes,
+    )
     use_pass_volume_majorant: BoolProperty(
         name="Volume Majorant",
         description="Majorant transmittance of the volume",
@@ -1711,6 +1789,10 @@ class CyclesPreferences(bpy.types.AddonPreferences):
         # (drivers are tightly integrated with macOS so pose no stability risk)
         if (platform.system() == 'Darwin') and (platform.machine() == 'arm64'):
             return 5
+        # Albos build: default to OptiX on Windows and Linux. Without an NVIDIA GPU no OptiX
+        # device is found and Cycles renders on the CPU.
+        if platform.system() in {'Windows', 'Linux'}:
+            return 3
         return 0
 
     def get_device_types(self, context):

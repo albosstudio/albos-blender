@@ -76,11 +76,13 @@ NODE_DEFINE(Camera)
   /* Albos bokeh */
   SOCKET_FLOAT(spherical_aberration, "Spherical Aberration", 1.0f);
   SOCKET_FLOAT(bokeh_roundness, "Bokeh Roundness", 0.0f);
-  SOCKET_FLOAT(bokeh_edge, "Bokeh Edge", 0.0f);
-  SOCKET_COLOR(bokeh_edge_tint, "Bokeh Edge Tint", one_float3());
+  SOCKET_FLOAT(spherical_aberration_strength, "Spherical Aberration Strength", 1.0f);
   SOCKET_FLOAT(optical_vignetting, "Optical Vignetting", 0.0f);
   SOCKET_FLOAT(vignette_scale, "Vignette Scale", 1.0f);
   SOCKET_FLOAT(bokeh_swirl, "Bokeh Swirl", 0.0f);
+  SOCKET_FLOAT_ARRAY(bokeh_image_pixels, "Bokeh Image Pixels", array<float>());
+  SOCKET_INT(bokeh_image_width, "Bokeh Image Width", 0);
+  SOCKET_INT(bokeh_image_height, "Bokeh Image Height", 0);
 
   SOCKET_TRANSFORM(matrix, "Matrix", transform_identity());
   SOCKET_TRANSFORM_ARRAY(motion, "Motion", array<Transform>());
@@ -446,6 +448,12 @@ void Camera::update(Scene *scene)
     const float soft_k = (sa < 1.0f) ? 3.0f * (1.0f - sa) : 0.0f;
     kcam->bokeh_sa_exponent = (sa > 1.0f) ? 2.0f / (sa + 1.0f) : 1.0f;
     kcam->bokeh_sa_soft = 1.0f / (soft_k + 1.0f);
+    /* Strength: share of the light that follows the SA profile, the rest is a flat disc. */
+    kcam->bokeh_sa_strength = clamp(spherical_aberration_strength, 0.0f, 1.0f);
+    if (kcam->bokeh_sa_strength <= 0.0f) {
+      kcam->bokeh_sa_exponent = 1.0f;
+      kcam->bokeh_sa_soft = 1.0f;
+    }
 
     /* Bokeh Roundness: Reuleaux arcs replacing the polygon's flat sides.
      * 0 keeps Blender's straight-sided blades, 1 is the circumscribed circle. */
@@ -477,32 +485,6 @@ void Camera::update(Scene *scene)
         kcam->bokeh_inv_mean_rs2 = M_PI_F / area;
       }
     }
-
-    /* Bokeh Edge + Edge Tint. Rim gradient q^(b-1) with amplitude k, added on
-     * top of the disc. M is the gradient's mean under the spherical aberration
-     * profile, so dividing by (1 + k*tint*M) keeps every channel's mean at
-     * exactly 1: no exposure change and no colour cast. */
-    const float be = clamp(bokeh_edge, 0.0f, 50.0f);
-    const float b = 1.0f + (499.0f / 50.0f) * be;
-    const float k = 3.0f * be;
-    float mean_edge;
-    if (sa > 1.0f) {
-      mean_edge = (sa + 1.0f) / (sa + b);
-    }
-    else {
-      /* E[q^(b-1)] under (k+1)(1-u)^k, u = q^2: (k+1) * Beta((b+1)/2, k+1). */
-      const double x = 0.5 * (double(b) + 1.0);
-      const double y = double(soft_k) + 1.0;
-      mean_edge = float(y * std::exp(std::lgamma(x) + std::lgamma(y) - std::lgamma(x + y)));
-    }
-    const float3 tint = max(bokeh_edge_tint, zero_float3());
-    kcam->bokeh_edge_exp = b - 1.0f;
-    kcam->bokeh_edge_kt_r = k * tint.x;
-    kcam->bokeh_edge_kt_g = k * tint.y;
-    kcam->bokeh_edge_kt_b = k * tint.z;
-    kcam->bokeh_edge_inv_den_r = 1.0f / (1.0f + k * tint.x * mean_edge);
-    kcam->bokeh_edge_inv_den_g = 1.0f / (1.0f + k * tint.y * mean_edge);
-    kcam->bokeh_edge_inv_den_b = 1.0f / (1.0f + k * tint.z * mean_edge);
 
     /* Ratio, split across both axes: ratio 2 -> y x1.5, x x0.75. Unlike
      * Blender's x-only squeeze this keeps the overall amount of blur steady. */
@@ -541,6 +523,82 @@ void Camera::update(Scene *scene)
     }
 
     kcam->bokeh_swirl = max(bokeh_swirl, 0.0f);
+
+    /* Bokeh image. Tables for importance sampling by luminance, like the world
+     * light's map, laid out in one array:
+     *   [H + 1]        marginal CDF over rows
+     *   [H * (W + 1)]  CDF over the pixels of each row
+     *   [W * H * 3]    per-pixel weight: color / luminance
+     * Since the weight has luminance 1, the image sets only where rays go and
+     * their tint, never the exposure. */
+    kcam->bokeh_image_width = 0;
+    kcam->bokeh_image_height = 0;
+    kcam->bokeh_image_half_x = 1.0f;
+    kcam->bokeh_image_half_y = 1.0f;
+    kernel_bokeh_image.clear();
+    const int bw = bokeh_image_width;
+    const int bh = bokeh_image_height;
+    if (bw > 0 && bh > 0 && bokeh_image_pixels.size() == size_t(bw) * size_t(bh) * 3) {
+      const size_t cond_offset = size_t(bh) + 1;
+      const size_t weight_offset = cond_offset + size_t(bh) * (size_t(bw) + 1);
+      kernel_bokeh_image.resize(weight_offset + size_t(bw) * size_t(bh) * 3);
+      float *table = kernel_bokeh_image.data();
+      float *marginal = table;
+      double total = 0.0;
+      marginal[0] = 0.0f;
+      for (int y = 0; y < bh; y++) {
+        float *cond = table + cond_offset + size_t(y) * (bw + 1);
+        double row_sum = 0.0;
+        cond[0] = 0.0f;
+        for (int x = 0; x < bw; x++) {
+          const size_t i = (size_t(y) * bw + x) * 3;
+          const float3 rgb = max(make_float3(bokeh_image_pixels[i + 0],
+                                             bokeh_image_pixels[i + 1],
+                                             bokeh_image_pixels[i + 2]),
+                                 zero_float3());
+          const float lum = 0.2126f * rgb.x + 0.7152f * rgb.y + 0.0722f * rgb.z;
+          float *weight = table + weight_offset + i;
+          if (lum > 1e-8f) {
+            weight[0] = rgb.x / lum;
+            weight[1] = rgb.y / lum;
+            weight[2] = rgb.z / lum;
+          }
+          else {
+            weight[0] = weight[1] = weight[2] = 0.0f;
+          }
+          row_sum += (lum > 1e-8f) ? lum : 0.0;
+          cond[x + 1] = float(row_sum);
+        }
+        if (row_sum > 0.0) {
+          for (int x = 1; x <= bw; x++) {
+            cond[x] = float(cond[x] / row_sum);
+          }
+        }
+        else {
+          /* Unreachable through the marginal; keep it well formed. */
+          for (int x = 1; x <= bw; x++) {
+            cond[x] = float(x) / float(bw);
+          }
+        }
+        total += row_sum;
+        marginal[y + 1] = float(total);
+      }
+      if (total > 0.0) {
+        for (int y = 1; y <= bh; y++) {
+          marginal[y] = float(marginal[y] / total);
+        }
+        marginal[bh] = 1.0f;
+        kcam->bokeh_image_width = bw;
+        kcam->bokeh_image_height = bh;
+        /* Fit the image in the aperture: the longest side spans the full width. */
+        kcam->bokeh_image_half_x = (bw >= bh) ? 1.0f : float(bw) / float(bh);
+        kcam->bokeh_image_half_y = (bh >= bw) ? 1.0f : float(bh) / float(bw);
+      }
+      else {
+        /* Black image: nothing would get through, use the blade shape instead. */
+        kernel_bokeh_image.clear();
+      }
+    }
   }
 
   /* motion blur */
@@ -676,6 +734,15 @@ void Camera::device_update(Device * /*device*/, DeviceScene *dscene, Scene *scen
   else {
     dscene->camera_motion.free();
   }
+
+  if (!kernel_bokeh_image.empty()) {
+    float *bokeh_image = dscene->bokeh_image.alloc(kernel_bokeh_image.size());
+    std::copy_n(kernel_bokeh_image.data(), kernel_bokeh_image.size(), bokeh_image);
+    dscene->bokeh_image.copy_to_device();
+  }
+  else {
+    dscene->bokeh_image.free();
+  }
 }
 
 void Camera::device_update_volume(Device * /*device*/, DeviceScene *dscene, Scene *scene)
@@ -729,6 +796,7 @@ void Camera::device_free(Device * /*device*/, DeviceScene *dscene, Scene *scene)
 {
   scene->lookup_tables->remove_table(&shutter_table_offset);
   dscene->camera_motion.free();
+  dscene->bokeh_image.free();
 }
 
 float3 Camera::transform_full_raster_to_world(const float raster_x, const float raster_y)

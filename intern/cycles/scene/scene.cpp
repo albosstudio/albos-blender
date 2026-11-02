@@ -376,6 +376,13 @@ void Scene::device_update(Device *device_, Progress &progress)
     return;
   }
 
+  /* Albos build: photon caustics. */
+  light_manager->device_update_photons(&dscene, this);
+
+  if (progress.get_cancel() || device->have_error()) {
+    return;
+  }
+
   progress.set_status("Updating Film");
   film->device_update(device, &dscene, this);
 

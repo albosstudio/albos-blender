@@ -71,6 +71,16 @@ class PathTraceWork {
                               const int samples_num,
                               const int sample_offset) = 0;
 
+  /* Albos build: photon caustics. Same as render_samples(), with a fresh photon pass before
+   * every few samples when photon caustics are used. */
+  void render_samples_with_photons(RenderStatistics &statistics,
+                                   const int start_sample,
+                                   const int samples_num,
+                                   const int sample_offset);
+
+  /* Trace a pass of photons into the photon map, replacing the previous one. */
+  virtual void trace_photons(const int /*num_photons*/, const int /*pass*/) {}
+
   /* Copy render result from this work to the corresponding place of the GPU display.
    *
    * The `pass_mode` indicates whether to access denoised or noisy version of the display pass. The

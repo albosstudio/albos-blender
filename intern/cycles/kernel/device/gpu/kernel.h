@@ -33,6 +33,7 @@
 #include "kernel/integrator/intersect_shadow.h"
 #include "kernel/integrator/intersect_subsurface.h"
 #include "kernel/integrator/intersect_volume_stack.h"
+#include "kernel/integrator/photon_trace.h"
 #include "kernel/integrator/shade_background.h"
 #include "kernel/integrator/shade_dedicated_light.h"
 #include "kernel/integrator/shade_light.h"
@@ -65,6 +66,18 @@ ccl_gpu_kernel(GPU_KERNEL_BLOCK_NUM_THREADS, GPU_KERNEL_MAX_REGISTERS)
   if (state < num_states) {
     INTEGRATOR_STATE_WRITE(state, path, queued_kernel) = 0;
     INTEGRATOR_STATE_WRITE(state, shadow_path, queued_kernel) = 0;
+  }
+}
+ccl_gpu_kernel_postfix
+
+/* Albos build: clear the photon grid before a photon pass. */
+ccl_gpu_kernel(GPU_KERNEL_BLOCK_NUM_THREADS, GPU_KERNEL_MAX_REGISTERS)
+    ccl_gpu_kernel_signature(photon_reset, const int work_size)
+{
+  const int global_index = ccl_gpu_global_id_x();
+
+  if (ccl_gpu_kernel_within_bounds(global_index, work_size)) {
+    ccl_gpu_kernel_call(photon_reset(nullptr, global_index));
   }
 }
 ccl_gpu_kernel_postfix
@@ -357,6 +370,28 @@ ccl_gpu_kernel(GPU_KERNEL_BLOCK_NUM_THREADS, GPU_KERNEL_MAX_REGISTERS)
 #  else
     ccl_gpu_kernel_call(integrator_shade_surface_raytrace(nullptr, state, render_buffer));
 #  endif
+  }
+}
+ccl_gpu_kernel_postfix
+
+/* Albos build: photon caustics. Each thread traces several photons, using the integrator state
+ * of its index as scratch space (no paths are in flight between samples). */
+ccl_gpu_kernel(GPU_KERNEL_BLOCK_NUM_THREADS, GPU_KERNEL_MAX_REGISTERS)
+    ccl_gpu_kernel_signature(photon_trace,
+                             const ccl_global int *path_index_array,
+                             ccl_global float *render_buffer,
+                             const int work_size,
+                             const int num_photons,
+                             const int pass)
+{
+  const int global_index = ccl_gpu_global_id_x();
+
+  if (ccl_gpu_kernel_within_bounds(global_index, work_size)) {
+    for (int i = global_index; i < num_photons; i += work_size) {
+      ccl_gpu_kernel_call(
+          photon_trace<KERNEL_FEATURE_NODE_MASK_SURFACE & ~KERNEL_FEATURE_NODE_RAYTRACE>(
+              nullptr, global_index, i, num_photons, pass));
+    }
   }
 }
 ccl_gpu_kernel_postfix

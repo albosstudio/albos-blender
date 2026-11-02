@@ -436,10 +436,10 @@ void PathTrace::path_trace(RenderWork &render_work)
     }
 
     PathTraceWork::RenderStatistics statistics;
-    path_trace_work->render_samples(statistics,
-                                    render_work.path_trace.start_sample,
-                                    num_samples,
-                                    render_work.path_trace.sample_offset);
+    path_trace_work->render_samples_with_photons(statistics,
+                                                 render_work.path_trace.start_sample,
+                                                 num_samples,
+                                                 render_work.path_trace.sample_offset);
 
     DCHECK(isfinite(statistics.occupancy));
 

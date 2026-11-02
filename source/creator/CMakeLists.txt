@@ -1939,6 +1939,12 @@ install(
   DESTINATION ${TARGETDIR_VER}/datafiles
 )
 
+# Albos build: splash video, played once when the splash screen opens.
+install(
+  DIRECTORY ${CMAKE_SOURCE_DIR}/release/datafiles/splash
+  DESTINATION ${TARGETDIR_VER}/datafiles
+)
+
 
 # -----------------------------------------------------------------------------
 # Bundle assets

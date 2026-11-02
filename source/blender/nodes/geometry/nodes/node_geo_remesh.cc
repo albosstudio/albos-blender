@@ -88,6 +88,12 @@ static void node_declare(NodeDeclarationBuilder &b)
       .subtype(PROP_ANGLE)
       .usage_by_bool("Keep Sharp Edges"_ustr, true)
       .description("Edges whose faces meet at a sharper angle than this are kept");
+  b.add_input<decl::Bool>("Hard Edges"_ustr)
+      .default_value(false)
+      .hide_value()
+      .evaluated_geometry_field()
+      .usage_by_single_menu(int(RemeshMode::Triangle))
+      .description("Edges to keep as lines, whatever the other settings");
 
   b.add_input<decl::Float>("Voxel Size"_ustr)
       .default_value(0.1f)
@@ -100,8 +106,9 @@ static void node_declare(NodeDeclarationBuilder &b)
       .min(0.0f)
       .max(1.0f)
       .subtype(PROP_FACTOR)
-      .usage_by_single_menu(int(RemeshMode::Voxel))
-      .description("Use fewer, larger faces where the surface is flat");
+      .description(
+          "Smaller faces where the surface curves, larger ones where it is flat. In Triangle "
+          "mode, Edge Length is the length on flat parts");
 }
 
 /** Rough count of the voxels the narrow band around the surface needs, to refuse sizes that
@@ -141,14 +148,30 @@ static void node_geo_exec(GeoNodeExecParams params)
     remesh_params.smoothing = params.extract_input<float>("Smoothing"_ustr);
     remesh_params.keep_sharp = params.extract_input<bool>("Keep Sharp Edges"_ustr);
     remesh_params.sharp_angle = params.extract_input<float>("Sharp Angle"_ustr);
+    remesh_params.adaptivity = params.extract_input<float>("Adaptivity"_ustr);
+    const Field<bool> hard_field = params.extract_input<Field<bool>>("Hard Edges"_ustr);
 
     geometry::foreach_real_geometry(geometry_set, [&](GeometrySet &geometry) {
       const Mesh *mesh = geometry.get_mesh();
       if (mesh == nullptr || mesh->faces_num == 0) {
         return;
       }
+      /* Hard Edges, per edge of this mesh. */
+      const bke::MeshFieldContext field_context{*mesh, AttrDomain::Edge};
+      fn::FieldEvaluator evaluator{field_context, mesh->edges_num};
+      evaluator.add(hard_field);
+      evaluator.evaluate();
+      const VArray<bool> hard_varray = evaluator.get_evaluated<bool>(0);
+      Array<bool> hard_edges;
+      geometry::TriangleRemeshParams mesh_params = remesh_params;
+      if (!(hard_varray.is_single() && !hard_varray.get_internal_single())) {
+        hard_edges.reinitialize(mesh->edges_num);
+        hard_varray.materialize(hard_edges);
+        mesh_params.hard_edges = hard_edges;
+      }
+
       std::string mesh_error;
-      Mesh *result = geometry::mesh_remesh_triangle(*mesh, remesh_params, mesh_error);
+      Mesh *result = geometry::mesh_remesh_triangle(*mesh, mesh_params, mesh_error);
       if (result == nullptr) {
         report(mesh_error);
         return;

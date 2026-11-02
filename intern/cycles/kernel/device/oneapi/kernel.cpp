@@ -629,6 +629,15 @@ bool oneapi_enqueue_kernel(KernelContext *kernel_context,
           oneapi_call(kg, cgh, global_size, local_size, args, oneapi_kernel_prefix_sum);
           break;
         }
+        /* Albos build: photon caustics. */
+        case DEVICE_KERNEL_PHOTON_RESET: {
+          oneapi_call(kg, cgh, global_size, local_size, args, oneapi_kernel_photon_reset);
+          break;
+        }
+        case DEVICE_KERNEL_PHOTON_TRACE: {
+          oneapi_call(kg, cgh, global_size, local_size, args, oneapi_kernel_photon_trace);
+          break;
+        }
         case DEVICE_KERNEL_VOLUME_GUIDING_FILTER_X: {
           oneapi_call(
               kg, cgh, global_size, local_size, args, oneapi_kernel_volume_guiding_filter_x);

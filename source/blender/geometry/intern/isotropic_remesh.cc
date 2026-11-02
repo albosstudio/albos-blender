@@ -13,6 +13,7 @@
 #include "isotropic_remesh.hh"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <numeric>
@@ -195,6 +196,12 @@ class NearestBVH {
   bool empty() const
   {
     return order_.empty();
+  }
+
+  /** Corner \a k of primitive \a prim. */
+  const V3 &corner(const int prim, const int k) const
+  {
+    return corners_[size_t(prim) * 3 + k];
   }
 
   void build(std::vector<V3> corners, const bool segments)
@@ -957,6 +964,11 @@ class Remesher {
   NearestBVH surface_;
   NearestBVH features_;
 
+  /* Adaptive edge length: target length per vertex of the mesh being remeshed (the field
+   * itself is in sizing_cells_). */
+  bool adaptive_ = false;
+  std::vector<float> size_;
+
  public:
   explicit Remesher(const Params &params) : params_(params)
   {
@@ -966,6 +978,7 @@ class Remesher {
     /* Feature lines that turn more than this at a vertex make it a corner. */
     const float corner_angle = params.keep_sharp ? params.sharp_angle : 0.785398f;
     corner_cos_ = std::cos(std::clamp(corner_angle, 0.0f, 3.14159265f));
+    adaptive_ = params.adaptivity > 0.0f;
   }
 
   std::string run(const Input &input, Output &output)
@@ -979,23 +992,33 @@ class Remesher {
       return "Mesh has no faces";
     }
 
-    /* Refuse sizes that would run out of memory or take forever. */
-    double area = 0.0;
-    for (int f = 0; f < m_.faces_num(); f++) {
-      area += 0.5 * double(length(m_.face_normal_unnormalized(f)));
-    }
-    const double tri_area = 0.4330127 * double(params_.edge_length) * params_.edge_length;
-    if (area / tri_area > double(params_.max_triangles)) {
-      return "Edge Length is too small for this mesh";
-    }
-
     mark_features(input, edge_of_pair);
     build_reference();
     if (!check("build")) {
       return validation_error();
     }
 
+    /* Refuse sizes that would run out of memory or take forever. */
+    double triangles = 0.0;
+    for (int f = 0; f < m_.faces_num(); f++) {
+      const double area = 0.5 * double(length(m_.face_normal_unnormalized(f)));
+      double l = params_.edge_length;
+      if (adaptive_) {
+        const int h = m_.f_he[f];
+        const V3 center = (m_.pos[m_.he_to[h]] + m_.pos[m_.he_to[m_.he_next[h]]] +
+                           m_.pos[m_.he_to[m_.he_next[m_.he_next[h]]]]) *
+                          (1.0f / 3.0f);
+        l = sizing_at(center);
+      }
+      triangles += area / (0.4330127 * l * l);
+    }
+    if (triangles > double(params_.max_triangles)) {
+      return adaptive_ ? "Edge Length is too small or Adaptivity too high for this mesh" :
+                         "Edge Length is too small for this mesh";
+    }
+
     for (int it = 0; it < params_.iterations; it++) {
+      refresh_sizing();
       split_long_edges();
       if (!check("split")) {
         return validation_error();
@@ -1382,6 +1405,16 @@ class Remesher {
         }
       }
     }
+    /* Hard Edges are kept whether or not sharp edges are. */
+    if (input.hard_edges != nullptr) {
+      for (int i = 0; i < input.hard_edges_num; i++) {
+        const auto it = edge_of_pair.find(edge_key(input.hard_edges[i][0],
+                                                   input.hard_edges[i][1]));
+        if (it != edge_of_pair.end() && it->second < ne) {
+          m_.e_flag[it->second] |= FLAG_FEATURE;
+        }
+      }
+    }
     update_vertex_features();
   }
 
@@ -1445,6 +1478,240 @@ class Remesher {
       }
     }
     features_.build(std::move(seg_corners), true);
+
+    if (adaptive_) {
+      build_sizing();
+    }
+  }
+
+  /**
+   * Adaptive edge length, as a field on a grid of cells half an Edge Length wide.
+   *
+   * The curvature is measured at the scale of the new triangles, not of the input's own (which
+   * may be tiny, or slivers with unreliable normals): around each cell, the turning of the
+   * surface across its smooth edges (angle x edge length) is divided by the surface area. For a
+   * cylinder that gives 1 / radius, for a sphere 2 / radius. Feature edges are left out, since
+   * creases are kept as lines anyway. Areas and edges are spread over every cell they cross, so
+   * large input triangles count everywhere they are, not only at their corners.
+   *
+   * The curvature gives each cell its target length; lengths then grow at most #gradation per
+   * unit of distance from cell to cell, so big and small triangles blend.
+   */
+  struct SizingCell {
+    double turning = 0.0;
+    double area = 0.0;
+    float size = 0.0f;
+  };
+  std::unordered_map<uint64_t, SizingCell> sizing_cells_;
+  float sizing_inv_cell_ = 0.0f;
+
+  static uint64_t sizing_key(const int x, const int y, const int z)
+  {
+    return (uint64_t(uint32_t(x) & 0x1FFFFFu) << 42) | (uint64_t(uint32_t(y) & 0x1FFFFFu) << 21) |
+           uint64_t(uint32_t(z) & 0x1FFFFFu);
+  }
+
+  void sizing_cell_of(const V3 &p, int r_xyz[3]) const
+  {
+    r_xyz[0] = int(std::floor(p.x * sizing_inv_cell_));
+    r_xyz[1] = int(std::floor(p.y * sizing_inv_cell_));
+    r_xyz[2] = int(std::floor(p.z * sizing_inv_cell_));
+  }
+
+  void build_sizing()
+  {
+    const float l_max = params_.edge_length;
+    const float a = std::clamp(params_.adaptivity, 0.0f, 1.0f);
+    const float l_min = l_max * 0.05f;
+    const float cell = 0.5f * l_max;
+    sizing_inv_cell_ = 1.0f / cell;
+    /* Spacing of the sample points spread over triangles and edges. */
+    const float step = 0.5f * cell;
+
+    auto add = [&](const V3 &q, const double turning, const double area) {
+      int c[3];
+      sizing_cell_of(q, c);
+      SizingCell &sc = sizing_cells_[sizing_key(c[0], c[1], c[2])];
+      sc.turning += turning;
+      sc.area += area;
+    };
+
+    std::vector<V3> face_normal(m_.faces_num());
+    std::vector<float> face_area(m_.faces_num());
+    for (int f = 0; f < m_.faces_num(); f++) {
+      const int h = m_.f_he[f];
+      const V3 &p0 = m_.pos[m_.he_to[h]];
+      const V3 &p1 = m_.pos[m_.he_to[m_.he_next[h]]];
+      const V3 &p2 = m_.pos[m_.he_to[m_.he_next[m_.he_next[h]]]];
+      const V3 n = cross(p1 - p0, p2 - p0);
+      face_area[f] = 0.5f * length(n);
+      face_normal[f] = normalized(n);
+      /* Points on a regular barycentric grid, each carrying an equal share of the area. */
+      const float longest = std::sqrt(
+          std::max({length_sq(p1 - p0), length_sq(p2 - p1), length_sq(p0 - p2)}));
+      const int n_div = std::clamp(int(std::ceil(longest / step)), 1, 2048);
+      const int count = (n_div + 1) * (n_div + 2) / 2;
+      const double share = double(face_area[f]) / count;
+      for (int i = 0; i <= n_div; i++) {
+        for (int j = 0; j <= n_div - i; j++) {
+          const float u = float(i) / n_div;
+          const float v = float(j) / n_div;
+          add(p0 + (p1 - p0) * u + (p2 - p0) * v, 0.0, share);
+        }
+      }
+    }
+
+    for (int e = 0; e < m_.edges_num(); e++) {
+      if ((m_.e_flag[e] & (FLAG_DELETED | FLAG_FEATURE)) || m_.edge_is_boundary(e)) {
+        continue;
+      }
+      const int f0 = m_.he_face[2 * e];
+      const int f1 = m_.he_face[2 * e + 1];
+      const V3 &pa = m_.pos[m_.he_to[2 * e]];
+      const V3 &pb = m_.pos[m_.he_to[2 * e + 1]];
+      const float len_sq = length_sq(pa - pb);
+      /* Slivers have unreliable normals. */
+      if (!(face_area[f0] > 1e-4f * len_sq) || !(face_area[f1] > 1e-4f * len_sq)) {
+        continue;
+      }
+      const float angle = std::acos(
+          std::clamp(dot(face_normal[f0], face_normal[f1]), -1.0f, 1.0f));
+      if (!(angle > 0.0f)) {
+        continue;
+      }
+      const float len = std::sqrt(len_sq);
+      const int n_seg = std::clamp(int(std::ceil(len / step)), 1, 4096);
+      const double share = double(angle) * len / n_seg;
+      for (int i = 0; i < n_seg; i++) {
+        add(pa + (pb - pa) * ((i + 0.5f) / n_seg), share, 0.0);
+      }
+    }
+
+    /* Target length per cell from the cells around it. */
+    std::vector<std::pair<uint64_t, std::array<int, 3>>> keys;
+    keys.reserve(sizing_cells_.size());
+    for (const auto &item : sizing_cells_) {
+      const uint64_t k = item.first;
+      /* Unpack the (sign-extended) cell coordinates. */
+      auto unpack = [](const uint64_t bits) {
+        const int32_t v = int32_t(uint32_t(bits & 0x1FFFFFu) << 11) >> 11;
+        return int(v);
+      };
+      keys.push_back({k, {unpack(k >> 42), unpack(k >> 21), unpack(k)}});
+    }
+    for (const auto &[k, c] : keys) {
+      double turning = 0.0;
+      double area = 0.0;
+      for (int dz = -1; dz <= 1; dz++) {
+        for (int dy = -1; dy <= 1; dy++) {
+          for (int dx = -1; dx <= 1; dx++) {
+            const auto it = sizing_cells_.find(sizing_key(c[0] + dx, c[1] + dy, c[2] + dz));
+            if (it != sizing_cells_.end()) {
+              turning += it->second.turning;
+              area += it->second.area;
+            }
+          }
+        }
+      }
+      const float curvature = (area > 0.0) ? float(turning / area) : 0.0f;
+      const float l = l_max / (1.0f + 2.0f * a * curvature * l_max);
+      sizing_cells_[k].size = std::clamp(l, l_min, l_max);
+    }
+
+    /* Limit how fast the length grows from cell to cell. */
+    const float gradation = 0.4f;
+    for (int pass = 0; pass < 64; pass++) {
+      bool changed = false;
+      for (const auto &[k, c] : keys) {
+        SizingCell &sc = sizing_cells_[k];
+        for (int dz = -1; dz <= 1; dz++) {
+          for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -1; dx <= 1; dx++) {
+              if (dx == 0 && dy == 0 && dz == 0) {
+                continue;
+              }
+              const auto it = sizing_cells_.find(sizing_key(c[0] + dx, c[1] + dy, c[2] + dz));
+              if (it == sizing_cells_.end()) {
+                continue;
+              }
+              const float limit = it->second.size +
+                                  gradation * cell * std::sqrt(float(dx * dx + dy * dy + dz * dz));
+              if (sc.size > limit) {
+                sc.size = limit;
+                changed = true;
+              }
+            }
+          }
+        }
+      }
+      if (!changed) {
+        break;
+      }
+    }
+  }
+
+  /** Target edge length at a point on (or near) the original surface. */
+  float sizing_at(const V3 &p) const
+  {
+    int c[3];
+    sizing_cell_of(p, c);
+    const auto it = sizing_cells_.find(sizing_key(c[0], c[1], c[2]));
+    if (it != sizing_cells_.end()) {
+      return it->second.size;
+    }
+    /* Just outside the surface's cells: the smallest neighbor. */
+    float size = params_.edge_length;
+    for (int dz = -1; dz <= 1; dz++) {
+      for (int dy = -1; dy <= 1; dy++) {
+        for (int dx = -1; dx <= 1; dx++) {
+          const auto jt = sizing_cells_.find(sizing_key(c[0] + dx, c[1] + dy, c[2] + dz));
+          if (jt != sizing_cells_.end()) {
+            size = std::min(size, jt->second.size);
+          }
+        }
+      }
+    }
+    return size;
+  }
+
+  /** Look up the target length of every vertex (vertex numbers change between iterations). */
+  void refresh_sizing()
+  {
+    if (!adaptive_) {
+      return;
+    }
+    const int nv = m_.verts_num();
+    size_.resize(nv);
+    parallel_range(nv, [&](const int v) {
+      size_[v] = (m_.v_flag[v] & FLAG_DELETED) ? params_.edge_length : sizing_at(m_.pos[v]);
+    });
+  }
+
+  /** Target length of the edge between two vertices. */
+  float edge_target(const int va, const int vb) const
+  {
+    if (!adaptive_) {
+      return params_.edge_length;
+    }
+    return 0.5f * (size_[va] + size_[vb]);
+  }
+
+  float long_sq(const int va, const int vb) const
+  {
+    if (!adaptive_) {
+      return long_sq_;
+    }
+    const float l = 4.0f / 3.0f * edge_target(va, vb);
+    return l * l;
+  }
+
+  float short_sq(const int va, const int vb) const
+  {
+    if (!adaptive_) {
+      return short_sq_;
+    }
+    const float l = 4.0f / 5.0f * edge_target(va, vb);
+    return l * l;
   }
 
   void project(const int v)
@@ -1475,7 +1742,7 @@ class Remesher {
         }
         const int va = m_.he_to[2 * e];
         const int vb = m_.he_to[2 * e + 1];
-        if (length_sq(m_.pos[va] - m_.pos[vb]) <= long_sq_) {
+        if (length_sq(m_.pos[va] - m_.pos[vb]) <= long_sq(va, vb)) {
           continue;
         }
         const bool feature = (m_.e_flag[e] & FLAG_FEATURE) != 0;
@@ -1486,6 +1753,10 @@ class Remesher {
           m_.v_flag[v] |= FLAG_FEATURE;
         }
         project(v);
+        if (adaptive_) {
+          size_.resize(m_.verts_num(), params_.edge_length);
+          size_[v] = sizing_at(m_.pos[v]);
+        }
         any = true;
       }
       if (!any) {
@@ -1512,7 +1783,7 @@ class Remesher {
       if (a == v1 || b == v1) {
         return;
       }
-      if (length_sq(p1 - m_.pos[a]) > long_sq_) {
+      if (length_sq(p1 - m_.pos[a]) > long_sq(v1, a)) {
         ok = false;
         return;
       }
@@ -1526,7 +1797,9 @@ class Remesher {
     if (ok) {
       /* Also the boundary neighbor, which has no face on this side. */
       m_.foreach_outgoing(v0, [&](const int g) {
-        if (ok && m_.he_to[g] != v1 && length_sq(p1 - m_.pos[m_.he_to[g]]) > long_sq_) {
+        if (ok && m_.he_to[g] != v1 &&
+            length_sq(p1 - m_.pos[m_.he_to[g]]) > long_sq(v1, m_.he_to[g]))
+        {
           ok = false;
         }
       });
@@ -1559,7 +1832,7 @@ class Remesher {
       const int h01 = 2 * e + 1;
       const int v0 = m_.he_to[h10];
       const int v1 = m_.he_to[h01];
-      if (length_sq(m_.pos[v0] - m_.pos[v1]) >= short_sq_) {
+      if (length_sq(m_.pos[v0] - m_.pos[v1]) >= short_sq(v0, v1)) {
         continue;
       }
 

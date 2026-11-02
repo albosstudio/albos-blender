@@ -32,8 +32,12 @@
 namespace blender::geometry::isotropic_remesh {
 
 struct Params {
-  /** Target edge length, in the same units as the positions. */
+  /** Target edge length, in the same units as the positions. With #adaptivity, the length on
+   * flat parts; curved parts get shorter edges. */
   float edge_length = 0.1f;
+  /** 0: the same edge length everywhere. Up to 1: edges get shorter where the surface curves,
+   * down to 1/20 of #edge_length. */
+  float adaptivity = 0.0f;
   int iterations = 10;
   /** Strength of the tangential relaxation, 0 to 1. */
   float smoothing = 1.0f;
@@ -53,6 +57,9 @@ struct Input {
   /** Vertex index pairs of edges marked sharp. Only used when #Params::keep_sharp is set. */
   const int (*sharp_edges)[2] = nullptr;
   int sharp_edges_num = 0;
+  /** Vertex index pairs of edges to keep as feature lines no matter what (Hard Edges). */
+  const int (*hard_edges)[2] = nullptr;
+  int hard_edges_num = 0;
 };
 
 struct Output {

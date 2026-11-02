@@ -2624,6 +2624,11 @@ ccl_device_forceinline bool integrate_volume_phase_scatter(
     unguided_phase_pdf = phase_pdf;
   }
 
+  /* Albos build: photon caustics. Photons carry no light that scatters in a volume (they only
+   * lose it), so after scattering here the path is no longer a caustic chain and keeps the lamp
+   * light it finds. */
+  INTEGRATOR_STATE_WRITE(state, path, photon_flags) = 0;
+
   /* Setup ray. */
   INTEGRATOR_STATE_WRITE(state, ray, P) = sd->P;
   INTEGRATOR_STATE_WRITE(state, ray, D) = normalize(phase_wo);

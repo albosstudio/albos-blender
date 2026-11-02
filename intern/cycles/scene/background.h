@@ -30,6 +30,9 @@ class Background : public Node {
 
   NODE_SOCKET_API(ustring, lightgroup)
 
+  /* Albos build: the world sends photons for photon caustics. */
+  NODE_SOCKET_API(bool, use_caustic_photons)
+
   Background();
   ~Background() override;
 

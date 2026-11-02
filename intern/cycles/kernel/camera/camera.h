@@ -25,7 +25,6 @@ CCL_NAMESPACE_BEGIN
  * circumradius is 1:
  *
  *   shape (blades, roundness) + spherical aberration  -> where the sample lands
- *   bokeh edge, edge tint                             -> the sample's weight
  *   bokeh swirl -> ratio -> optical vignetting        -> reshaping, then the crop
  *
  * Optical vignetting is deliberately last: it crops the finished bokeh, so the
@@ -47,26 +46,39 @@ CCL_NAMESPACE_BEGIN
  *   Dark rim (p < 1): profile (k+1)(1-q^2)^k. CDF in u is 1-(1-u)^(k+1),
  *     so u' = 1-(1-u)^(1/(k+1)) = 1-(1-u)^sa_soft.
  *
+ * Strength mixes this profile with a flat disc. The uniform u is split in two:
+ * samples with u below Strength are rescaled to [0, 1) and follow the SA
+ * profile, the others are rescaled and stay flat. Each part is exactly
+ * distributed, so the mix is too: no noise and no exposure change.
+ *
  * Updates *q to the remapped value and returns the factor to scale the sample
  * by, q'/q. */
 ccl_device_inline float camera_bokeh_sa_scale(ccl_constant KernelCamera *cam,
                                               ccl_private float *q)
 {
   const float q0 = *q;
-  if (q0 <= 0.0f) {
+  if (q0 <= 0.0f || (cam->bokeh_sa_exponent >= 1.0f && cam->bokeh_sa_soft >= 1.0f)) {
     return 1.0f;
+  }
+
+  float u = q0 * q0;
+  const float strength = cam->bokeh_sa_strength;
+  if (strength < 1.0f) {
+    if (u >= strength) {
+      /* Flat disc part. */
+      const float q1 = sqrtf((u - strength) / (1.0f - strength));
+      *q = q1;
+      return q1 / q0;
+    }
+    u /= strength;
   }
 
   float q1;
   if (cam->bokeh_sa_exponent < 1.0f) {
-    q1 = powf(q0, cam->bokeh_sa_exponent);
-  }
-  else if (cam->bokeh_sa_soft < 1.0f) {
-    const float u = q0 * q0;
-    q1 = safe_sqrtf(1.0f - powf(1.0f - u, cam->bokeh_sa_soft));
+    q1 = powf(u, 0.5f * cam->bokeh_sa_exponent);
   }
   else {
-    return 1.0f;
+    q1 = safe_sqrtf(1.0f - powf(1.0f - u, cam->bokeh_sa_soft));
   }
 
   *q = q1;
@@ -143,39 +155,96 @@ ccl_device float2 camera_bokeh_sample_shape(ccl_constant KernelCamera *cam,
   return make_float2(cr * p.x - sr * p.y, sr * p.x + cr * p.y);
 }
 
-/* Per-sample brightness from Bokeh Edge and Edge Tint.
- *
- * Bokeh Edge adds a rim gradient on top of the disc rather than replacing it
- * (that is what keeps the centre lit, unlike spherical aberration). Its
- * normalization is precomputed per channel, so the mean weight over the
- * aperture is exactly 1 and a tinted edge cannot cast colour over the image. */
-ccl_device_inline Spectrum camera_bokeh_profile(ccl_constant KernelCamera *cam, const float q)
+/* Index i in [0, n) with cdf[i] <= u < cdf[i + 1], for a CDF of n + 1 entries
+ * starting at offset in the bokeh_image array. */
+ccl_device_inline int camera_bokeh_cdf_find(KernelGlobals kg,
+                                            const int offset,
+                                            const int n,
+                                            const float u)
 {
-  float3 w = one_float3();
-
-  if (cam->bokeh_edge_exp > 0.0f) {
-    const float e = powf(q, cam->bokeh_edge_exp);
-    w = make_float3((1.0f + cam->bokeh_edge_kt_r * e) * cam->bokeh_edge_inv_den_r,
-                    (1.0f + cam->bokeh_edge_kt_g * e) * cam->bokeh_edge_inv_den_g,
-                    (1.0f + cam->bokeh_edge_kt_b * e) * cam->bokeh_edge_inv_den_b);
+  int lo = 0;
+  int hi = n - 1;
+  while (lo < hi) {
+    const int mid = (lo + hi + 1) >> 1;
+    if (kernel_data_fetch(bokeh_image, offset + mid) <= u) {
+      lo = mid;
+    }
+    else {
+      hi = mid - 1;
+    }
   }
+  return lo;
+}
 
-  return rgb_to_spectrum(w);
+/* Continuous position inside bin i of a CDF, so the input's stratification is
+ * kept. */
+ccl_device_inline float camera_bokeh_cdf_invert(KernelGlobals kg,
+                                                const int offset,
+                                                const int i,
+                                                const float u)
+{
+  const float c0 = kernel_data_fetch(bokeh_image, offset + i);
+  const float c1 = kernel_data_fetch(bokeh_image, offset + i + 1);
+  const float t = (c1 > c0) ? (u - c0) / (c1 - c0) : 0.5f;
+  return float(i) + clamp(t, 0.0f, 1.0f);
+}
+
+/* Bokeh image: a point on the aperture distributed like the image's
+ * luminance, so dark areas cost no rays and the weight never varies in
+ * brightness, only in tint. Tables built in Camera::update(). */
+ccl_device float2 camera_bokeh_sample_image(KernelGlobals kg,
+                                            ccl_constant KernelCamera *cam,
+                                            const float2 rand,
+                                            ccl_private Spectrum *weight)
+{
+  const int w = cam->bokeh_image_width;
+  const int h = cam->bokeh_image_height;
+  const float ux = min(rand.x, 1.0f - 1e-7f);
+  const float uy = min(rand.y, 1.0f - 1e-7f);
+
+  const int y = camera_bokeh_cdf_find(kg, 0, h, uy);
+  const float fy = camera_bokeh_cdf_invert(kg, 0, y, uy);
+
+  const int cond_offset = h + 1 + y * (w + 1);
+  const int x = camera_bokeh_cdf_find(kg, cond_offset, w, ux);
+  const float fx = camera_bokeh_cdf_invert(kg, cond_offset, x, ux);
+
+  const int weight_offset = (h + 1) + h * (w + 1) + (y * w + x) * 3;
+  *weight = rgb_to_spectrum(make_float3(kernel_data_fetch(bokeh_image, weight_offset + 0),
+                                        kernel_data_fetch(bokeh_image, weight_offset + 1),
+                                        kernel_data_fetch(bokeh_image, weight_offset + 2)));
+
+  /* Image space [0, 1]^2, rows from the bottom, to aperture space, then the
+   * aperture rotation. */
+  const float2 p = make_float2((fx / float(w) * 2.0f - 1.0f) * cam->bokeh_image_half_x,
+                               (fy / float(h) * 2.0f - 1.0f) * cam->bokeh_image_half_y);
+  const float cr = cosf(cam->bladesrotation);
+  const float sr = sinf(cam->bladesrotation);
+  return make_float2(cr * p.x - sr * p.y, sr * p.x + cr * p.y);
 }
 
 /* Full lens sample for the perspective camera: shape, weight, swirl, ratio and
  * finally optical vignetting. Pcamera is the pixel's camera-space direction,
  * which gives the position in the frame for the off-axis effects. Returns the
  * point on the aperture (circumradius 1) and writes the sample weight. */
-ccl_device float2 camera_bokeh_sample_lens(ccl_constant KernelCamera *cam,
+ccl_device float2 camera_bokeh_sample_lens(KernelGlobals kg,
+                                           ccl_constant KernelCamera *cam,
                                            const float2 rand,
                                            const float3 Pcamera,
                                            ccl_private Spectrum *weight)
 {
-  float q;
-  float w_shape;
-  float2 p = camera_bokeh_sample_shape(cam, rand, &q, &w_shape);
-  Spectrum w = camera_bokeh_profile(cam, q) * w_shape;
+  float2 p;
+  Spectrum w;
+  if (cam->bokeh_image_width > 0) {
+    /* The image replaces the shape and spherical aberration. */
+    p = camera_bokeh_sample_image(kg, cam, rand, &w);
+  }
+  else {
+    float q;
+    float w_shape;
+    p = camera_bokeh_sample_shape(cam, rand, &q, &w_shape);
+    w = make_spectrum(w_shape);
+  }
 
   /* Off-axis geometry: direction away from the optical axis, and distance from
    * it normalized so the frame corner is 1. Measured from the axis rather than
@@ -275,7 +344,7 @@ ccl_device Spectrum camera_sample_perspective(KernelGlobals kg,
   if (aperturesize > 0.0f) {
     /* sample point on aperture, with the Albos bokeh weight */
     const float2 lens_uv = camera_bokeh_sample_lens(
-                               &kernel_data.cam, rand_lens, Pcamera, &weight) *
+                               kg, &kernel_data.cam, rand_lens, Pcamera, &weight) *
                            aperturesize;
 
     /* compute point on plane of focus */
@@ -384,13 +453,23 @@ ccl_device Spectrum camera_sample_orthographic(KernelGlobals kg,
 
   float3 P;
   float3 D = make_float3(0.0f, 0.0f, 1.0f);
+  Spectrum weight = one_spectrum();
 
   /* modify ray for depth of field */
   const float aperturesize = kernel_data.cam.aperturesize;
 
   if (aperturesize > 0.0f) {
     /* sample point on aperture */
-    const float2 lens_uv = camera_sample_aperture(&kernel_data.cam, rand_lens) * aperturesize;
+    float2 aperture_uv;
+    if (kernel_data.cam.bokeh_image_width > 0) {
+      aperture_uv = camera_bokeh_sample_image(kg, &kernel_data.cam, rand_lens, &weight);
+      aperture_uv.x *= kernel_data.cam.bokeh_ratio_x;
+      aperture_uv.y *= kernel_data.cam.bokeh_ratio_y;
+    }
+    else {
+      aperture_uv = camera_sample_aperture(&kernel_data.cam, rand_lens);
+    }
+    const float2 lens_uv = aperture_uv * aperturesize;
 
     /* compute point on plane of focus */
     const float3 Pfocus = D * kernel_data.cam.focaldistance;
@@ -433,7 +512,7 @@ ccl_device Spectrum camera_sample_orthographic(KernelGlobals kg,
   ray->tmin = 0.0f;
   ray->tmax = kernel_data.cam.cliplength;
 
-  return one_spectrum();
+  return weight;
 }
 
 /* Custom Camera */

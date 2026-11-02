@@ -10,6 +10,7 @@
 
 #include "kernel/integrator/guiding.h"
 #include "kernel/integrator/intersect_closest.h"
+#include "kernel/integrator/photon.h"
 #include "kernel/integrator/state_flow.h"
 #include "kernel/integrator/surface_shader.h"
 
@@ -129,6 +130,11 @@ ccl_device_inline ShaderEvalResult integrate_background(
   }
 #endif /* __MNEE__ */
 
+  /* Photon caustics: world light reaching this path is already in the photons. */
+  if (photon_path_skips_world(kg, state)) {
+    eval_background = false;
+  }
+
   /* Evaluate background shader. */
   Spectrum L = zero_spectrum();
 
@@ -172,6 +178,11 @@ ccl_device_inline ShaderEvalResult integrate_sun_lights(
   const float3 ray_D = INTEGRATOR_STATE(state, ray, D);
   const float ray_time = INTEGRATOR_STATE(state, ray, time);
   const int lamp_offset = integrator_shade_background_cache_miss_get_resume_offset(state);
+
+  /* Photon caustics: sun light reaching this path is already in the photons. */
+  if (photon_path_skips_lamps(kg, state)) {
+    return SHADER_EVAL_EMPTY;
+  }
 
   for (int lamp = lamp_offset; lamp < kernel_data.integrator.num_lights; lamp++) {
     const ccl_global KernelLight *klight = &kernel_data_fetch(lights, lamp);

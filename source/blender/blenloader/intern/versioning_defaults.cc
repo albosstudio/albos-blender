@@ -68,6 +68,8 @@
 
 #include "BLT_translation.hh"
 
+#include "IMB_colormanagement.hh"
+
 #include "versioning_common.hh"
 
 namespace blender {
@@ -422,6 +424,65 @@ static void blo_update_defaults_windowmanager(wmWindowManager *wm)
   wm->xr.session_settings.view_scale = 1.0f;
 }
 
+/* Albos build: render defaults for new files (General template). Cycles settings live in the
+ * add-on's "cycles" property group, so they are set here as ID properties. */
+static IDProperty *albos_cycles_scene_properties(Scene *scene)
+{
+  IDProperty *system = IDP_ID_system_properties_ensure(&scene->id);
+  IDProperty *cycles = IDP_GetPropertyTypeFromGroup(system, "cycles", IDP_GROUP);
+  if (cycles == nullptr) {
+    cycles = bke::idprop::create_group("cycles", IDP_FLAG_STATIC_TYPE).release();
+    IDP_AddToGroup(system, cycles);
+  }
+  return cycles;
+}
+
+static void albos_cycles_set_int(IDProperty *group, const char *name, const int value)
+{
+  if (IDProperty *prop = IDP_GetPropertyFromGroup(group, name)) {
+    IDP_FreeFromGroup(group, prop);
+  }
+  IDP_AddToGroup(group, bke::idprop::create(name, value, IDP_FLAG_STATIC_TYPE).release());
+}
+
+static void albos_cycles_set_float(IDProperty *group, const char *name, const float value)
+{
+  if (IDProperty *prop = IDP_GetPropertyFromGroup(group, name)) {
+    IDP_FreeFromGroup(group, prop);
+  }
+  IDP_AddToGroup(group, bke::idprop::create(name, value, IDP_FLAG_STATIC_TYPE).release());
+}
+
+static void albos_update_defaults_scene(Scene *scene)
+{
+  STRNCPY_UTF8(scene->r.engine, RE_engine_id_CYCLES);
+  STRNCPY_UTF8(scene->view_settings.view_transform, "ACES 1.3");
+  STRNCPY_UTF8(scene->view_settings.look, "None");
+
+  IDProperty *cycles = albos_cycles_scene_properties(scene);
+  /* Render on the GPU (OptiX by default in the preferences); falls back to the CPU. */
+  albos_cycles_set_int(cycles, "device", 1);
+  /* Sampling: 32 to 512 samples, noise threshold 0.01 but off, no denoising. */
+  albos_cycles_set_int(cycles, "samples", 512);
+  albos_cycles_set_int(cycles, "adaptive_min_samples", 32);
+  albos_cycles_set_float(cycles, "adaptive_threshold", 0.01f);
+  albos_cycles_set_int(cycles, "use_adaptive_sampling", false);
+  albos_cycles_set_int(cycles, "use_denoising", false);
+  albos_cycles_set_int(cycles, "use_preview_denoising", false);
+  /* Light paths. */
+  albos_cycles_set_int(cycles, "max_bounces", 16);
+  albos_cycles_set_int(cycles, "diffuse_bounces", 6);
+  albos_cycles_set_int(cycles, "glossy_bounces", 16);
+  albos_cycles_set_int(cycles, "transmission_bounces", 16);
+  albos_cycles_set_int(cycles, "volume_bounces", 0);
+  albos_cycles_set_int(cycles, "transparent_max_bounces", 16);
+  albos_cycles_set_float(cycles, "sample_clamp_direct", 100.0f);
+  albos_cycles_set_float(cycles, "sample_clamp_indirect", 100.0f);
+  albos_cycles_set_float(cycles, "blur_glossy", 0.35f);
+  /* Film: pixel filter width. */
+  albos_cycles_set_float(cycles, "filter_width", 1.2f);
+}
+
 static void blo_update_defaults_scene(Main *bmain, Scene *scene)
 {
   ToolSettings *ts = scene->toolsettings;
@@ -715,6 +776,11 @@ void BLO_update_defaults_startup_blend(Main *bmain, const char *app_template)
     }
   }
 
+  /* Albos build: new files work in the ACEScg color space. */
+  if (app_template == nullptr) {
+    IMB_colormanagement_working_space_convert_startup_to_acescg(bmain);
+  }
+
   /* Scenes */
   for (Scene &scene : bmain->scenes) {
     blo_update_defaults_scene(bmain, &scene);
@@ -727,6 +793,10 @@ void BLO_update_defaults_startup_blend(Main *bmain, const char *app_template)
     else {
       /* Default to AgX view transform. */
       STRNCPY_UTF8(scene.view_settings.view_transform, "AgX");
+    }
+
+    if (app_template == nullptr) {
+      albos_update_defaults_scene(&scene);
     }
 
     if (app_template && STREQ(app_template, "Video_Editing")) {

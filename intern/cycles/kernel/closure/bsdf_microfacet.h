@@ -83,30 +83,6 @@ struct MicrofacetBsdf {
 
 static_assert(sizeof(ShaderClosure) >= sizeof(MicrofacetBsdf), "MicrofacetBsdf is too large!");
 
-ccl_device_inline void adjust_thin_film_ior_at_backface(ccl_private float &film_ior,
-                                                        const float inv_bulk_ior)
-{
-  /* The IOR configuration at the backface is
-   *
-   * bulk_ior
-   * ------------
-   * film_ior
-   * ------------
-   * 1
-   *
-   * this is equivalent to
-   *
-   * 1
-   * ------------
-   * film_ior / bulk_ior
-   * ------------
-   * 1 / bulk_ior
-   *
-   * Therefore, we divide `film_ior` by `bulk_ior` to have the correct configuration. */
-
-  film_ior *= inv_bulk_ior;
-}
-
 ccl_device_forceinline FresnelGeneralizedSchlick
 generalized_schlick_setup(const float ior,
                           const bool reflective_caustics,
@@ -271,32 +247,7 @@ ccl_device_forceinline void generalized_schlick_fresnel(
     ccl_private Spectrum *r_transmittance)
 {
   Spectrum F;
-  if (fresnel->thin_film.thickness > THINFILM_THICKNESS_CUTOFF) {
-    /* Iridescence doesn't combine well with the general case. We only expose it through the
-     * Principled BSDF for now, so it's fine to not support custom exponents and F90. */
-    kernel_assert(fresnel->exponent < 0.0f);
-    kernel_assert(fresnel->f90 == one_spectrum());
-    /* One channel at a time to reduce GPU register pressure. */
-    FOREACH_SPECTRUM_CHANNEL (i) {
-      GET_SPECTRUM_CHANNEL(F, i) = fresnel_iridescence_channel<false>(
-          kg, i, 1.0f, fresnel->thin_film, ior, 0.0f, -1.0f, cos_theta_i, r_cos_theta_t);
-    }
-    /* Apply F0 scaling (here per-channel, since iridescence produces colored output).
-     * Note that the usual approach (as used below) cannot be used here, since F may be below
-     * F0_real. Therefore, use a different approach: Scale the result by (F0 / F0_real), with the
-     * strength of the scaling depending on how close F is to F0_real.
-     * There isn't one single "correct" way to do this, it's just for artistic control anyways.
-     */
-    const float F0_real = F0_from_ior(ior);
-    if (F0_real > 1e-5f && !isequal(F, one_spectrum())) {
-      FOREACH_SPECTRUM_CHANNEL (i) {
-        const float s = saturatef(inverse_lerp(1.0f, F0_real, GET_SPECTRUM_CHANNEL(F, i)));
-        const float factor = GET_SPECTRUM_CHANNEL(fresnel->f0, i) / F0_real;
-        GET_SPECTRUM_CHANNEL(F, i) *= mix(1.0f, factor, s);
-      }
-    }
-  }
-  else if (fresnel->exponent < 0.0f) {
+  if (fresnel->exponent < 0.0f) {
     /* Special case: Use real Fresnel curve to determine the interpolation between F0 and F90.
      * Used by Principled BSDF. */
     const float F_real = fresnel_dielectric(cos_theta_i, ior, r_cos_theta_t);
@@ -323,6 +274,9 @@ ccl_device_forceinline void generalized_schlick_fresnel(
     const float fresnel_angle = (ior < 1.0f) ? cos_theta_t : cos_theta_i;
     const float s = powf(1.0f - fresnel_angle, fresnel->exponent);
     F = mix(fresnel->f0, fresnel->f90, s);
+  }
+  if (fresnel->thin_film.thickness > THINFILM_THICKNESS_CUTOFF) {
+    F = thin_film_dielectric(kg, fresnel->thin_film, ior, cos_theta_i, F);
   }
   *r_reflectance = F * fresnel->reflection_tint;
   *r_transmittance = (one_spectrum() - F) * fresnel->transmission_tint;
@@ -358,23 +312,10 @@ ccl_device_forceinline void microfacet_fresnel(KernelGlobals kg,
   else if (bsdf->fresnel_type == MicrofacetFresnel::CONDUCTOR) {
     ccl_private FresnelConductor *fresnel = (ccl_private FresnelConductor *)bsdf->fresnel;
 
+    *r_reflectance = fresnel_conductor(cos_theta_i, fresnel->ior);
     if (fresnel->thin_film.thickness > THINFILM_THICKNESS_CUTOFF) {
-      /* One channel at a time to reduce GPU register pressure. */
-      FOREACH_SPECTRUM_CHANNEL (i) {
-        GET_SPECTRUM_CHANNEL(*r_reflectance, i) = fresnel_iridescence_channel<true>(
-            kg,
-            i,
-            1.0f,
-            fresnel->thin_film,
-            GET_SPECTRUM_CHANNEL(fresnel->ior.re, i),
-            GET_SPECTRUM_CHANNEL(fresnel->ior.im, i),
-            -1.0f,
-            cos_theta_i,
-            r_cos_theta_t);
-      }
-    }
-    else {
-      *r_reflectance = fresnel_conductor(cos_theta_i, fresnel->ior);
+      *r_reflectance = min(*r_reflectance * thin_film_tint(kg, fresnel->thin_film, 1.0f, cos_theta_i),
+                           one_spectrum());
     }
 
     *r_transmittance = zero_spectrum();
@@ -385,25 +326,10 @@ ccl_device_forceinline void microfacet_fresnel(KernelGlobals kg,
      * term which modulates the reflectivity around acos(1/7) degrees (ca. 82°). */
     ccl_private FresnelF82Tint *fresnel = (ccl_private FresnelF82Tint *)bsdf->fresnel;
 
+    *r_reflectance = fresnel_f82(cos_theta_i, fresnel->f0, fresnel->b);
     if (fresnel->thin_film.thickness > THINFILM_THICKNESS_CUTOFF) {
-      /* Estimate n and k by reinterpreting F0 and F82 as r and g from "Artist Friendly Metallic
-       * Fresnel" by Ole Gulbrandsen.
-       * One channel at a time to reduce GPU register pressure. */
-      FOREACH_SPECTRUM_CHANNEL (i) {
-        const float f0 = GET_SPECTRUM_CHANNEL(fresnel->f0, i);
-        const float r = min(f0, 0.999f);
-        const float g = fresnel_f82(1.0f / 7.0f, f0, GET_SPECTRUM_CHANNEL(fresnel->b, i));
-
-        const float sqrt_r = sqrtf(r);
-        const float n = mix((1.0f + sqrt_r) / (1.0f - sqrt_r), (1.0f - r) / (1.0f + r), g);
-        const float k = safe_sqrtf((r * sqr(n + 1.0f) - sqr(n - 1.0f)) / (1.0f - r));
-
-        GET_SPECTRUM_CHANNEL(*r_reflectance, i) = fresnel_iridescence_channel<true>(
-            kg, i, 1.0f, fresnel->thin_film, n, k, g, cos_theta_i, r_cos_theta_t);
-      }
-    }
-    else {
-      *r_reflectance = fresnel_f82(cos_theta_i, fresnel->f0, fresnel->b);
+      *r_reflectance = min(*r_reflectance * thin_film_tint(kg, fresnel->thin_film, 1.0f, cos_theta_i),
+                           one_spectrum());
     }
 
     *r_transmittance = zero_spectrum();
@@ -510,45 +436,40 @@ ccl_device Spectrum bsdf_microfacet_estimate_albedo(KernelGlobals kg,
     ccl_private FresnelGeneralizedSchlick *fresnel = (ccl_private FresnelGeneralizedSchlick *)
                                                          bsdf->fresnel;
 
-    if (fresnel->thin_film.thickness > THINFILM_THICKNESS_CUTOFF) {
-      /* Precomputing LUTs for thin-film iridescence isn't viable, so fall back to the specular
-       * reflection approximation from the microfacet_fresnel call above in that case. */
+    const float rough = sqrtf(sqrtf(bsdf->alpha_x * bsdf->alpha_y));
+    float s;
+    if (fresnel->exponent < 0.0f) {
+      const float z = sqrtf(fabsf((bsdf->ior - 1.0f) / (bsdf->ior + 1.0f)));
+      s = lookup_table_read_3D(
+          kg, rough, cos_NI, z, kernel_data.tables.ggx_gen_schlick_ior_s, 16, 16, 16);
     }
     else {
-      const float rough = sqrtf(sqrtf(bsdf->alpha_x * bsdf->alpha_y));
-      float s;
-      if (fresnel->exponent < 0.0f) {
-        const float z = sqrtf(fabsf((bsdf->ior - 1.0f) / (bsdf->ior + 1.0f)));
-        s = lookup_table_read_3D(
-            kg, rough, cos_NI, z, kernel_data.tables.ggx_gen_schlick_ior_s, 16, 16, 16);
-      }
-      else {
-        const float z = 1.0f / (0.2f * fresnel->exponent + 1.0f);
-        s = lookup_table_read_3D(
-            kg, rough, cos_NI, z, kernel_data.tables.ggx_gen_schlick_s, 16, 16, 16);
-      }
-      const Spectrum F = mix(fresnel->f0, fresnel->f90, s);
-      const Spectrum reflectance = F * fresnel->reflection_tint * float(eval_reflection);
-      const Spectrum transmittance = (one_spectrum() - F) * fresnel->transmission_tint *
-                                     float(eval_transmission);
-      return reflectance + transmittance;
+      const float z = 1.0f / (0.2f * fresnel->exponent + 1.0f);
+      s = lookup_table_read_3D(
+          kg, rough, cos_NI, z, kernel_data.tables.ggx_gen_schlick_s, 16, 16, 16);
     }
+    Spectrum F = mix(fresnel->f0, fresnel->f90, s);
+    if (fresnel->thin_film.thickness > THINFILM_THICKNESS_CUTOFF) {
+      F = thin_film_dielectric(kg, fresnel->thin_film, bsdf->ior, cos_NI, F);
+    }
+    const Spectrum reflectance = F * fresnel->reflection_tint * float(eval_reflection);
+    const Spectrum transmittance = (one_spectrum() - F) * fresnel->transmission_tint *
+                                   float(eval_transmission);
+    return reflectance + transmittance;
   }
   else if (bsdf->fresnel_type == MicrofacetFresnel::F82_TINT) {
     ccl_private FresnelF82Tint *fresnel = (ccl_private FresnelF82Tint *)bsdf->fresnel;
 
+    const float rough = sqrtf(sqrtf(bsdf->alpha_x * bsdf->alpha_y));
+    const float s = lookup_table_read_3D(
+        kg, rough, cos_NI, 0.5f, kernel_data.tables.ggx_gen_schlick_s, 16, 16, 16);
+    /* TODO: Precompute B factor term and account for it here. */
+    Spectrum reflectance = mix(fresnel->f0, one_spectrum(), s) * float(eval_reflection);
     if (fresnel->thin_film.thickness > THINFILM_THICKNESS_CUTOFF) {
-      /* Precomputing LUTs for thin-film iridescence isn't viable, so fall back to the specular
-       * reflection approximation from the microfacet_fresnel call above in that case. */
+      reflectance = min(reflectance * thin_film_tint(kg, fresnel->thin_film, 1.0f, cos_NI),
+                        one_spectrum());
     }
-    else {
-      const float rough = sqrtf(sqrtf(bsdf->alpha_x * bsdf->alpha_y));
-      const float s = lookup_table_read_3D(
-          kg, rough, cos_NI, 0.5f, kernel_data.tables.ggx_gen_schlick_s, 16, 16, 16);
-      /* TODO: Precompute B factor term and account for it here. */
-      const Spectrum reflectance = mix(fresnel->f0, one_spectrum(), s) * float(eval_reflection);
-      return reflectance;
-    }
+    return reflectance;
   }
   else if ((bsdf->fresnel_type == MicrofacetFresnel::DIELECTRIC ||
             bsdf->fresnel_type == MicrofacetFresnel::DIELECTRIC_TINT) &&
@@ -1233,7 +1154,6 @@ ccl_device_inline void bsdf_thin_glass_fresnel(KernelGlobals kg,
   Spectrum r2, t2;
   if (thinfilm.thickness > THINFILM_THICKNESS_CUTOFF) {
     const float inv_ior = 1.0f / ior;
-    adjust_thin_film_ior_at_backface(thinfilm.ior, inv_ior);
     const FresnelGeneralizedSchlick fresnel2 = generalized_schlick_setup(
         ior, reflective, refractive, reflection_tint, one_spectrum(), thinfilm);
     float unused;

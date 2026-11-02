@@ -4,6 +4,7 @@
 
 #include "gpu_shader_common_math.glsl"
 #include "gpu_shader_math_fast_lib.glsl"
+#include "gpu_shader_material_thin_film_lib.glsl"
 #include "gpu_shader_math_vector_safe_lib.glsl"
 #include "gpu_shader_utildefines_lib.glsl"
 
@@ -49,7 +50,6 @@ void node_bsdf_principled(float4 base_color,
                           float roughness,
                           float ior,
                           float alpha,
-                          float thin_wall,
                           float3 N,
                           float weight,
                           float diffuse_roughness,
@@ -64,6 +64,8 @@ void node_bsdf_principled(float4 base_color,
                           float anisotropic_rotation,
                           float3 T,
                           float transmission_weight,
+                          float abbe_number,
+                          float transmission_depth,
                           float coat_weight,
                           float coat_roughness,
                           float coat_ior,
@@ -76,8 +78,12 @@ void node_bsdf_principled(float4 base_color,
                           float emission_strength,
                           float thin_film_thickness,
                           float thin_film_ior,
+                          float thin_wall,
+                          float shadow_opacity,
                           const float do_multiscatter,
                           const float subsurface_random_walk_radius_scale,
+                          sampler1DArray film_lut,
+                          float film_layer,
                           Closure &result)
 {
   /* Match cycles. */
@@ -188,6 +194,9 @@ void node_bsdf_principled(float4 base_color,
     float3 F82 = min(reflection_tint, float3(1.0f));
     float3 metallic_brdf;
     brdf_f82_tint_lut(F0, F82, NV, roughness, do_multiscatter != 0.0f, metallic_brdf);
+    /* Albos build: thin film, as in Cycles. */
+    metallic_brdf = thin_film_conductor_apply(
+        metallic_brdf, thin_film_thickness, thin_film_ior, NV, film_lut, film_layer);
     reflection_color = weight * metallic * metallic_brdf;
     /* Attenuate lower layers */
     weight *= max((1.0f - metallic), 0.0f);
@@ -201,6 +210,13 @@ void node_bsdf_principled(float4 base_color,
     float3 reflectance, transmittance;
     if (thin_wall != 0.0f) {
       bsdf_lut(F0, F90, float3(1.0f), NV, roughness, ior, true, reflectance, transmittance);
+      thin_film_dielectric_apply(thin_film_thickness,
+                                 thin_film_ior,
+                                 NV,
+                                 film_lut,
+                                 film_layer,
+                                 reflectance,
+                                 transmittance);
 
       /* Adjust transmission tint based on relative path length. */
       const float3 c = slab_transmittance_at_angle(clamped_base_color.rgb, NV, ior);
@@ -228,6 +244,13 @@ void node_bsdf_principled(float4 base_color,
                do_multiscatter != 0.0f,
                reflectance,
                transmittance);
+      thin_film_dielectric_apply(thin_film_thickness,
+                                 thin_film_ior,
+                                 NV,
+                                 film_lut,
+                                 film_layer,
+                                 reflectance,
+                                 transmittance);
 
       ClosureRefraction refraction_data;
       refraction_data.N = N;
@@ -263,6 +286,8 @@ void node_bsdf_principled(float4 base_color,
     float3 reflectance, unused;
     bsdf_lut(
         F0, F90, float3(0.0f), NV, roughness, eta, do_multiscatter != 0.0f, reflectance, unused);
+    thin_film_dielectric_apply(
+        thin_film_thickness, thin_film_ior, NV, film_lut, film_layer, reflectance, unused);
 
     ClosureReflection reflection_data;
     reflection_data.N = N;

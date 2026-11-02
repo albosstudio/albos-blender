@@ -32,6 +32,17 @@ class CPUKernels {
   IntegratorInitFunction integrator_init_from_bake;
   IntegratorShadeFunction integrator_megakernel;
 
+  /* Albos build: photon caustics. */
+  using PhotonResetFunction =
+      CPUKernelFunction<void (*)(const ThreadKernelGlobalsCPU *kg, const int index)>;
+  using PhotonTraceFunction = CPUKernelFunction<void (*)(const ThreadKernelGlobalsCPU *kg,
+                                                         IntegratorStateCPU *state,
+                                                         const int photon_index,
+                                                         const int num_photons,
+                                                         const int pass)>;
+  PhotonResetFunction photon_reset;
+  PhotonTraceFunction photon_trace;
+
   /* Shader evaluation. */
 
   using ShaderEvalFunction = CPUKernelFunction<void (*)(

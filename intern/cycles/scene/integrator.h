@@ -81,6 +81,12 @@ class Integrator : public Node {
   NODE_SOCKET_API(bool, caustics_refractive)
   NODE_SOCKET_API(float, filter_glossy)
 
+  /* Albos build: photon caustics. */
+  NODE_SOCKET_API(bool, use_photon_caustics)
+  NODE_SOCKET_API(int, photon_count)
+  NODE_SOCKET_API(float, photon_radius)
+  NODE_SOCKET_API(int, photon_depth)
+
   NODE_SOCKET_API(bool, use_direct_light);
   NODE_SOCKET_API(bool, use_indirect_light);
   NODE_SOCKET_API(bool, use_diffuse);

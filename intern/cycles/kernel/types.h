@@ -34,7 +34,6 @@ CCL_NAMESPACE_BEGIN
 #define FILTER_TABLE_SIZE 1024
 #define RAMP_TABLE_SIZE 256
 #define SHUTTER_TABLE_SIZE 256
-#define THIN_FILM_TABLE_SIZE 512
 
 #define BSSRDF_MIN_RADIUS 1e-8f
 #define BSSRDF_MAX_HITS 4
@@ -87,6 +86,9 @@ enum PathTraceDimension {
   /* Guiding RIS */
   PRNG_SURFACE_RIS_GUIDING_0 = 10,
   PRNG_SURFACE_RIS_GUIDING_1 = 11,
+
+  /* Dispersion (Principled BSDF Abbe Number): wavelength for a path that may refract. */
+  PRNG_SURFACE_WAVELENGTH = 12,
 
   /* Volume */
   PRNG_VOLUME_PHASE = 3,
@@ -369,6 +371,8 @@ enum PassType {
   PASS_VOLUME_INDIRECT,
   PASS_VOLUME_SCATTER,
   PASS_VOLUME_TRANSMIT,
+  /* Albos build: light from photon caustics, also included in the combined pass. */
+  PASS_CAUSTICS,
   PASS_CATEGORY_LIGHT_END = 31,
 
   /* Data passes */
@@ -1086,6 +1090,14 @@ struct ccl_align(16) ShaderData {
   /* LCG state for closures that require additional random numbers. */
   uint lcg_state;
 
+  /* Dispersion (Principled BSDF Abbe Number). wavelength: the path's wavelength in nm, 0 until it refracts
+   * through a dispersive surface. wavelength_candidate: the wavelength to use at this point if
+   * the path has none yet. wavelength_pending: set by a dispersive closure that used the
+   * candidate, for the integrator to keep if the path refracts. */
+  float wavelength;
+  float wavelength_candidate;
+  float wavelength_pending;
+
   /* Closure weights summed directly, so we can evaluate
    * emission and shadow transparency with MAX_CLOSURE 0. */
   Spectrum closure_emission_background;
@@ -1267,11 +1279,10 @@ struct KernelCamera {
   float bokeh_rho;
   float bokeh_inv_mean_rs2;
 
-  /* Bokeh Edge + Edge Tint, per channel:
-   * weight = (1 + kt * q^edge_exp) * inv_den, exposure-normalized. */
-  float bokeh_edge_exp;
-  float bokeh_edge_kt_r, bokeh_edge_kt_g, bokeh_edge_kt_b;
-  float bokeh_edge_inv_den_r, bokeh_edge_inv_den_g, bokeh_edge_inv_den_b;
+  /* Spherical aberration Strength: the share of samples that follow the SA
+   * profile; the rest form a flat disc. 1 = full effect. */
+  float bokeh_sa_strength;
+  float bokeh_pad0, bokeh_pad1;
 
   /* Aperture ratio, split across both axes so the overall blur stays put. */
   float bokeh_ratio_x;
@@ -1288,7 +1299,15 @@ struct KernelCamera {
 
   /* Bokeh Swirl: off-axis radial compression of the pupil. */
   float bokeh_swirl;
-  /* The block above is 20 floats (80 bytes); keep it a multiple of 4. */
+
+  /* Bokeh image, importance sampled from the bokeh_image data array. Width is 0
+   * when unused. The image spans [-half_x, half_x] x [-half_y, half_y] of the
+   * aperture, its longest side the full aperture. */
+  int bokeh_image_width;
+  int bokeh_image_height;
+  float bokeh_image_half_x;
+  float bokeh_image_half_y;
+  /* The block above is 20 values (80 bytes); keep it a multiple of 4. */
 };
 static_assert_align(KernelCamera, 16);
 
@@ -1385,7 +1404,7 @@ struct KernelTables {
   int sheen_ltc;
   int ggx_gen_schlick_ior_s;
   int ggx_gen_schlick_s;
-  int thin_film_table;
+  int pad1;
   int pad2;
 };
 static_assert_align(KernelTables, 16);
@@ -1710,9 +1729,67 @@ struct KernelShader {
   float cryptomatte_id;
   int flags;
   int pass_id;
-  int pad2, pad3;
+  /* Albos build: the shader has a Principled BSDF with dispersion (Abbe Number above 0). */
+  int use_dispersion;
+  /* Albos build: the material casts photon caustics ("Cast Caustics" in the material settings),
+   * and how strong its caustics are ("Caustic Intensity"). */
+  int use_caustic_photons;
+  float caustic_intensity;
+  int pad1;
+  int pad2;
+  int pad3;
 };
 static_assert_align(KernelShader, 16);
+
+/* Albos build: photon caustics.
+ *
+ * A photon stored where it landed on a surface that does not cast caustics, after passing
+ * through or reflecting off at least one surface that does. Photons in the same grid cell form
+ * a linked list (next is the index of the next photon, -1 at the end). */
+struct KernelPhoton {
+  float P[3];
+  int next;
+  float flux[3];
+  /* Direction the photon came from, octahedral encoded. */
+  uint wi;
+};
+static_assert_align(KernelPhoton, 16);
+
+/* A light paired with a sphere around objects that cast caustics: photons from that light are
+ * only sent towards the sphere, where they can make caustics. */
+struct KernelPhotonEmitter {
+  float center[3];
+  float radius;
+  /* Lamp index, or -1 for an emissive mesh (see the mesh fields below). */
+  int lamp;
+  /* Probability of picking this emitter, and the running sum of those up to this one. */
+  float pick_pdf;
+  float cdf;
+  /* Sun and world: distance outside the scene where photons start. */
+  float far_distance;
+  /* Emissive mesh: its object, its emissive triangles in photon_triangles, and their total
+   * area. */
+  int object;
+  int tri_offset;
+  int tri_count;
+  float tri_area;
+  /* The emitters of the same light (one per target) are stored next to each other: the first
+   * one and how many. Their targets can overlap, see photon_emitter_share(). */
+  int group_start;
+  int group_count;
+  int pad[2];
+};
+static_assert_align(KernelPhotonEmitter, 16);
+
+/* An emissive triangle of a mesh that sends photons. cdf: running share of the mesh's emissive
+ * area up to and including this triangle. */
+struct KernelPhotonTriangle {
+  int prim;
+  int object;
+  float cdf;
+  float pad;
+};
+static_assert_align(KernelPhotonTriangle, 16);
 
 /* Patches */
 
@@ -1859,6 +1936,10 @@ enum DeviceKernel : int {
   DEVICE_KERNEL_VOLUME_GUIDING_FILTER_Y,
 
   DEVICE_KERNEL_CRYPTOMATTE_POSTPROCESS,
+
+  /* Albos build: photon caustics. */
+  DEVICE_KERNEL_PHOTON_RESET,
+  DEVICE_KERNEL_PHOTON_TRACE,
 
   DEVICE_KERNEL_PREFIX_SUM,
 

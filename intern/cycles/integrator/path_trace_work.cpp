@@ -50,6 +50,38 @@ PathTraceWork::PathTraceWork(Device *device,
 
 PathTraceWork::~PathTraceWork() = default;
 
+void PathTraceWork::render_samples_with_photons(RenderStatistics &statistics,
+                                                const int start_sample,
+                                                const int samples_num,
+                                                const int sample_offset)
+{
+  const KernelIntegrator &kintegrator = device_scene_->data.integrator;
+  if (!kintegrator.use_photon_caustics) {
+    render_samples(statistics, start_sample, samples_num, sample_offset);
+    return;
+  }
+
+  /* Each pass of photons serves a few samples; the photon count scales with them, so every
+   * sample gets the same number of photons. */
+  const int samples_per_pass = max(kintegrator.photon_samples_per_pass, 1);
+  float occupancy_sum = 0.0f;
+  int num_passes = 0;
+  for (int done = 0; done < samples_num; done += samples_per_pass) {
+    if (is_cancel_requested()) {
+      break;
+    }
+    const int num_samples = min(samples_per_pass, samples_num - done);
+    trace_photons(kintegrator.photon_per_sample * num_samples,
+                  start_sample + sample_offset + done);
+
+    RenderStatistics pass_statistics;
+    render_samples(pass_statistics, start_sample + done, num_samples, sample_offset);
+    occupancy_sum += pass_statistics.occupancy;
+    num_passes++;
+  }
+  statistics.occupancy = (num_passes) ? occupancy_sum / num_passes : 0.0f;
+}
+
 RenderBuffers *PathTraceWork::get_render_buffers()
 {
   return buffers_.get();

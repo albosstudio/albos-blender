@@ -47,6 +47,13 @@ class DeviceScene {
 
   /* cameras */
   device_vector<DecomposedTransform> camera_motion;
+  device_vector<float> bokeh_image;
+
+  /* Albos build: photon caustics. */
+  device_vector<KernelPhotonEmitter> photon_emitters;
+  device_vector<KernelPhotonTriangle> photon_triangles;
+  device_vector<KernelPhoton> photons;
+  device_vector<uint> photon_grid;
 
   /* attributes */
   device_vector<AttributeMap> attributes_map;

@@ -29,6 +29,14 @@ KERNEL_INTEGRATOR_INIT_FUNCTION(init_from_camera);
 KERNEL_INTEGRATOR_INIT_FUNCTION(init_from_bake);
 KERNEL_INTEGRATOR_SHADE_FUNCTION(megakernel);
 
+/* Albos build: photon caustics. */
+void KERNEL_FUNCTION_FULL_NAME(photon_reset)(const ThreadKernelGlobalsCPU *kg, const int index);
+void KERNEL_FUNCTION_FULL_NAME(photon_trace)(const ThreadKernelGlobalsCPU *kg,
+                                             IntegratorStateCPU *state,
+                                             const int photon_index,
+                                             const int num_photons,
+                                             const int pass);
+
 #undef KERNEL_INTEGRATOR_FUNCTION
 #undef KERNEL_INTEGRATOR_INIT_FUNCTION
 #undef KERNEL_INTEGRATOR_SHADE_FUNCTION

@@ -41,6 +41,8 @@ enum {
   PG_RGEN_EVAL_CURVE_SHADOW_TRANSPARENCY,
   PG_RGEN_INIT_FROM_CAMERA,
   PG_RGEN_EVAL_VOLUME_DENSITY,
+  /* Albos build: photon caustics. */
+  PG_RGEN_PHOTON_TRACE,
 
   /* Miss */
   PG_MISS,

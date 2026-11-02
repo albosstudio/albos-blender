@@ -11,16 +11,153 @@
 #include "blender/util.h"
 
 #include "util/log.h"
+#include "util/thread.h"
 
 #include "BKE_action.hh"
 #include "BKE_camera.h"
+#include "BKE_image.hh"
 #include "BKE_scene.hh"
 #include "DEG_depsgraph_query.hh"
 #include "DNA_camera_types.h"
+#include "DNA_image_types.h"
 #include "DNA_light_types.h"
+#include "IMB_colormanagement.hh"
+#include "IMB_imbuf_types.hh"
 #include "RE_engine.h"
 
 CCL_NAMESPACE_BEGIN
+
+/* Bokeh image: linear RGB with alpha applied, shrunk so the longest side is at most this
+ * many pixels. Bokeh shapes have no fine detail, and this keeps the sampling tables small. */
+static constexpr int BOKEH_IMAGE_MAX_SIZE = 512;
+
+struct BokehImageCache {
+  blender::Image *image = nullptr;
+  int update_count = -1;
+  int source_width = 0;
+  int source_height = 0;
+  array<float> pixels;
+  int width = 0;
+  int height = 0;
+};
+
+static void bokeh_image_read(const blender::ImBuf *ibuf, vector<float> &r_rgb)
+{
+  const int w = ibuf->x;
+  const int h = ibuf->y;
+  const size_t num = size_t(w) * size_t(h);
+  r_rgb.resize(num * 3);
+
+  if (const float *data = ibuf->float_data()) {
+    /* Float buffers are scene linear with premultiplied alpha already. */
+    const int c = ibuf->channels;
+    for (size_t i = 0; i < num; i++) {
+      const float *p = data + i * c;
+      r_rgb[i * 3 + 0] = p[0];
+      r_rgb[i * 3 + 1] = (c >= 3) ? p[1] : p[0];
+      r_rgb[i * 3 + 2] = (c >= 3) ? p[2] : p[0];
+    }
+    return;
+  }
+
+  /* Byte buffers: 4 channels, straight alpha, in the image's color space. */
+  const uint8_t *data = ibuf->byte_data();
+  vector<float> rgba(num * 4);
+  for (size_t i = 0; i < num * 4; i++) {
+    rgba[i] = float(data[i]) * (1.0f / 255.0f);
+  }
+  if (ibuf->byte_buffer.colorspace) {
+    blender::IMB_colormanagement_colorspace_to_scene_linear(
+        rgba.data(), w, h, 4, ibuf->byte_buffer.colorspace, false);
+  }
+  for (size_t i = 0; i < num; i++) {
+    const float a = rgba[i * 4 + 3];
+    r_rgb[i * 3 + 0] = rgba[i * 4 + 0] * a;
+    r_rgb[i * 3 + 1] = rgba[i * 4 + 1] * a;
+    r_rgb[i * 3 + 2] = rgba[i * 4 + 2] * a;
+  }
+}
+
+/* Fills the pixels for Camera::bokeh_image_pixels, or leaves them empty when there is no
+ * usable image. Cached, since the camera is synced on every viewport update. */
+static void bokeh_image_pixels_get(blender::Image *image,
+                                   array<float> &r_pixels,
+                                   int &r_width,
+                                   int &r_height)
+{
+  static thread_mutex mutex;
+  static BokehImageCache cache;
+
+  r_pixels.clear();
+  r_width = 0;
+  r_height = 0;
+  if (image == nullptr) {
+    return;
+  }
+
+  const thread_scoped_lock lock(mutex);
+
+  void *ibuf_lock;
+  blender::ImBuf *ibuf = BKE_image_acquire_ibuf(image, nullptr, &ibuf_lock);
+  if (ibuf == nullptr || ibuf->x <= 0 || ibuf->y <= 0 ||
+      (ibuf->float_data() == nullptr && ibuf->byte_data() == nullptr))
+  {
+    BKE_image_release_ibuf(image, ibuf, ibuf_lock);
+    return;
+  }
+
+  const int update_count = image->runtime->update_count;
+  if (!(cache.image == image && cache.update_count == update_count &&
+        cache.source_width == ibuf->x && cache.source_height == ibuf->y))
+  {
+    vector<float> rgb;
+    bokeh_image_read(ibuf, rgb);
+
+    const int sw = ibuf->x;
+    const int sh = ibuf->y;
+    const float shrink = max(1.0f, float(max(sw, sh)) / float(BOKEH_IMAGE_MAX_SIZE));
+    const int tw = max(1, int(float(sw) / shrink + 0.5f));
+    const int th = max(1, int(float(sh) / shrink + 0.5f));
+
+    /* Box filter: each output pixel averages the source pixels it covers. */
+    cache.pixels.resize(size_t(tw) * size_t(th) * 3);
+    for (int ty = 0; ty < th; ty++) {
+      const int y0 = (ty * sh) / th;
+      const int y1 = max(y0 + 1, ((ty + 1) * sh) / th);
+      for (int tx = 0; tx < tw; tx++) {
+        const int x0 = (tx * sw) / tw;
+        const int x1 = max(x0 + 1, ((tx + 1) * sw) / tw);
+        double sum[3] = {0.0, 0.0, 0.0};
+        for (int y = y0; y < y1; y++) {
+          for (int x = x0; x < x1; x++) {
+            const size_t i = (size_t(y) * sw + x) * 3;
+            sum[0] += rgb[i + 0];
+            sum[1] += rgb[i + 1];
+            sum[2] += rgb[i + 2];
+          }
+        }
+        const double inv = 1.0 / double((y1 - y0) * (x1 - x0));
+        const size_t o = (size_t(ty) * tw + tx) * 3;
+        cache.pixels[o + 0] = float(sum[0] * inv);
+        cache.pixels[o + 1] = float(sum[1] * inv);
+        cache.pixels[o + 2] = float(sum[2] * inv);
+      }
+    }
+
+    cache.image = image;
+    cache.update_count = update_count;
+    cache.source_width = sw;
+    cache.source_height = sh;
+    cache.width = tw;
+    cache.height = th;
+  }
+
+  BKE_image_release_ibuf(image, ibuf, ibuf_lock);
+
+  r_pixels = cache.pixels;
+  r_width = cache.width;
+  r_height = cache.height;
+}
 
 /* Blender Camera Intermediate: we first convert both the offline and 3d view
  * render camera to this, and from there convert to our native camera format. */
@@ -68,11 +205,11 @@ class BlenderCamera {
   /* Albos bokeh */
   float spherical_aberration = 1.0f;
   float bokeh_roundness = 0.0f;
-  float bokeh_edge = 0.0f;
-  float3 bokeh_edge_tint = one_float3();
+  float spherical_aberration_strength = 1.0f;
   float optical_vignetting = 0.0f;
   float vignette_scale = 1.0f;
   float bokeh_swirl = 0.0f;
+  blender::Image *bokeh_image = nullptr;
 
   PanoramaType panorama_type = PANORAMA_EQUIRECTANGULAR;
   float fisheye_fov = M_PI_F;
@@ -316,11 +453,14 @@ static void blender_camera_from_object(BlenderCamera *bcam,
       blender::PointerRNA ccamera = RNA_pointer_get(&camera_rna_ptr, "cycles");
       bcam->spherical_aberration = get_float(ccamera, "spherical_aberration");
       bcam->bokeh_roundness = get_float(ccamera, "bokeh_roundness");
-      bcam->bokeh_edge = get_float(ccamera, "bokeh_edge");
-      bcam->bokeh_edge_tint = get_float3(ccamera, "edge_tint");
+      bcam->spherical_aberration_strength = get_float(ccamera, "spherical_aberration_strength");
       bcam->optical_vignetting = get_float(ccamera, "optical_vignetting");
       bcam->vignette_scale = get_float(ccamera, "vignette_scale");
       bcam->bokeh_swirl = get_float(ccamera, "bokeh_swirl");
+      if (get_boolean(ccamera, "use_bokeh_image")) {
+        const blender::PointerRNA image_ptr = RNA_pointer_get(&ccamera, "bokeh_image");
+        bcam->bokeh_image = static_cast<blender::Image *>(image_ptr.data);
+      }
     }
     else {
       /* DOF is turned of for the camera. The bokeh settings keep their
@@ -699,11 +839,19 @@ static void blender_camera_sync(Camera *cam,
   cam->set_bladesrotation(bcam->aperturerotation);
   cam->set_spherical_aberration(bcam->spherical_aberration);
   cam->set_bokeh_roundness(bcam->bokeh_roundness);
-  cam->set_bokeh_edge(bcam->bokeh_edge);
-  cam->set_bokeh_edge_tint(bcam->bokeh_edge_tint);
+  cam->set_spherical_aberration_strength(bcam->spherical_aberration_strength);
   cam->set_optical_vignetting(bcam->optical_vignetting);
   cam->set_vignette_scale(bcam->vignette_scale);
   cam->set_bokeh_swirl(bcam->bokeh_swirl);
+  {
+    array<float> bokeh_pixels;
+    int bokeh_width;
+    int bokeh_height;
+    bokeh_image_pixels_get(bcam->bokeh_image, bokeh_pixels, bokeh_width, bokeh_height);
+    cam->set_bokeh_image_pixels(bokeh_pixels);
+    cam->set_bokeh_image_width(bokeh_width);
+    cam->set_bokeh_image_height(bokeh_height);
+  }
 
   /* transform */
   cam->set_matrix(blender_camera_matrix(bcam->matrix, bcam->type, bcam->panorama_type));

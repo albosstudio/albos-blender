@@ -476,6 +476,8 @@ enum eNodeGlossy_Dist : short {
   SHD_GLOSSY_GGX = 2,
   SHD_GLOSSY_ASHIKHMIN_SHIRLEY = 3,
   SHD_GLOSSY_MULTI_GGX = 4,
+  /* Albos build: energy-preserving lobe modelled on OctaneRender's original BRDF. */
+  SHD_GLOSSY_ALBOS = 5,
 };
 
 /* sheen distributions */

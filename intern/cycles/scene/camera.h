@@ -80,11 +80,14 @@ class Camera : public Node {
   /* Albos bokeh */
   NODE_SOCKET_API(float, spherical_aberration)
   NODE_SOCKET_API(float, bokeh_roundness)
-  NODE_SOCKET_API(float, bokeh_edge)
-  NODE_SOCKET_API(float3, bokeh_edge_tint)
+  NODE_SOCKET_API(float, spherical_aberration_strength)
   NODE_SOCKET_API(float, optical_vignetting)
   NODE_SOCKET_API(float, vignette_scale)
   NODE_SOCKET_API(float, bokeh_swirl)
+  /* Bokeh image: linear RGB, 3 floats per pixel, rows from the bottom. Empty when unused. */
+  NODE_SOCKET_API_ARRAY(array<float>, bokeh_image_pixels)
+  NODE_SOCKET_API(int, bokeh_image_width)
+  NODE_SOCKET_API(int, bokeh_image_height)
 
   /* type */
   NODE_SOCKET_API(CameraType, camera_type)
@@ -199,6 +202,8 @@ class Camera : public Node {
   /* Kernel camera data, copied here for dicing. */
   KernelCamera kernel_camera;
   array<DecomposedTransform> kernel_camera_motion;
+  /* Bokeh image sampling tables, see #Camera::update(). */
+  array<float> kernel_bokeh_image;
 
   /* Custom camera script. */
   std::string script_name;

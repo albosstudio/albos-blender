@@ -120,6 +120,11 @@ NODE_DEFINE(Integrator)
   SOCKET_BOOLEAN(caustics_refractive, "Refractive Caustics", true);
   SOCKET_FLOAT(filter_glossy, "Filter Glossy", 0.0f);
 
+  SOCKET_BOOLEAN(use_photon_caustics, "Photon Caustics", false);
+  SOCKET_INT(photon_count, "Photons", 1000000);
+  SOCKET_FLOAT(photon_radius, "Photon Blur Radius", 0.01f);
+  SOCKET_INT(photon_depth, "Photon Depth", 8);
+
   SOCKET_BOOLEAN(use_direct_light, "Use Direct Light", true);
   SOCKET_BOOLEAN(use_indirect_light, "Use Indirect Light", true);
   SOCKET_BOOLEAN(use_diffuse, "Use Diffuse", true);
@@ -460,6 +465,12 @@ uint Integrator::get_kernel_features() const
 
   if (get_use_light_tree()) {
     kernel_features |= KERNEL_FEATURE_LIGHT_TREE;
+  }
+
+  /* Albos build: photons are traced with full shading, which lives in the shader ray-tracing
+   * kernels. */
+  if (use_photon_caustics) {
+    kernel_features |= KERNEL_FEATURE_NODE_RAYTRACE;
   }
 
   return kernel_features;

@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include "node_shader_thin_film_albos.hh"
 #include "node_shader_util.hh"
 
 #include "UI_interface_layout.hh"
@@ -119,13 +120,23 @@ static int node_shader_gpu_bsdf_metallic(GPUMaterial *mat,
     }
   }
 
+  /* Albos build: a thin film (input 10) colors the reflection. */
+  if (in[10].socket_not_zero()) {
+    GPU_material_flag_set(mat, GPU_MATFLAG_REFLECTION_MAYBE_COLORED);
+  }
+
+  float film_layer;
+  GPUNodeLink *film_lut = albos_thin_film_lut(mat, &film_layer);
+
   return GPU_stack_link(mat,
                         node,
                         "node_bsdf_metallic",
                         in,
                         out,
                         GPU_constant(&use_multi_scatter),
-                        GPU_constant(&use_complex_ior));
+                        GPU_constant(&use_complex_ior),
+                        film_lut,
+                        GPU_constant(&film_layer));
 }
 
 static void node_shader_update_metallic(bNodeTree *ntree, bNode *node)

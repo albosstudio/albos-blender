@@ -15,7 +15,8 @@
 namespace blender {
 
 #define MAX_FUNCTION_NAME 64
-#define MAX_PARAMETER 36
+/* Albos build: 40 (was 36), the extended Principled BSDF function takes 38. */
+#define MAX_PARAMETER 48
 
 enum GPUFunctionQual {
   FUNCTION_QUAL_IN,

@@ -638,6 +638,10 @@ static blender::SubsurfModifierData *object_subdivision_modifier(blender::Object
   if ((subsurf->flags & blender::eSubsurfModifierFlag_UseAdaptiveSubdivision) == 0) {
     return nullptr;
   }
+  /* Albos build: Loop subdivision is done by the modifier itself, Cycles has no Loop scheme. */
+  if (subsurf->subdivType == blender::SUBSURF_TYPE_LOOP) {
+    return nullptr;
+  }
   return subsurf;
 }
 

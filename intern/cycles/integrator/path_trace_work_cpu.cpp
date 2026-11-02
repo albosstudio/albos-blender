@@ -116,6 +116,42 @@ void PathTraceWorkCPU::render_samples(RenderStatistics &statistics,
   statistics.occupancy = 1.0f;
 }
 
+/* Albos build: photon caustics. */
+void PathTraceWorkCPU::trace_photons(const int num_photons, const int pass)
+{
+  if (num_photons <= 0) {
+    return;
+  }
+
+  const int num_grid_entries = 2 * device_scene_->data.integrator.photon_grid_size + 1;
+  const int block_size = 1024;
+
+  tbb::task_arena local_arena = local_tbb_arena_create(device_);
+  local_arena.execute([&]() {
+    const int num_reset_blocks = divide_up(num_grid_entries, block_size);
+    parallel_for(0, num_reset_blocks, [&](const int block) {
+      ThreadKernelGlobalsCPU *kernel_globals = kernel_thread_globals_get(*kernel_thread_globals_);
+      const int end = min((block + 1) * block_size, num_grid_entries);
+      for (int i = block * block_size; i < end; i++) {
+        kernels_.photon_reset(kernel_globals, i);
+      }
+    });
+
+    const int num_trace_blocks = divide_up(num_photons, 256);
+    parallel_for(0, num_trace_blocks, [&](const int block) {
+      if (is_cancel_requested()) {
+        return;
+      }
+      ThreadKernelGlobalsCPU *kernel_globals = kernel_thread_globals_get(*kernel_thread_globals_);
+      IntegratorStateCPU state;
+      const int end = min((block + 1) * 256, num_photons);
+      for (int i = block * 256; i < end; i++) {
+        kernels_.photon_trace(kernel_globals, &state, i, num_photons, pass);
+      }
+    });
+  });
+}
+
 void PathTraceWorkCPU::render_samples_full_pipeline(ThreadKernelGlobalsCPU *kernel_globals,
                                                     const KernelWorkTile &work_tile,
                                                     const int samples_num)

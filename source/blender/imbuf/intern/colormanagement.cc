@@ -3245,6 +3245,27 @@ void IMB_colormanagement_working_space_init_default(Main *bmain)
   bmain->colorspace.scene_linear_to_xyz = global_scene_linear_to_xyz_default;
 }
 
+void IMB_colormanagement_working_space_convert_startup_to_acescg(Main *bmain)
+{
+  /* Only with a config that has ACEScg (the default one does). */
+  const ColorSpace *acescg = IMB_colormanagement_space_from_interop_id("lin_ap1_scene");
+  if (acescg == nullptr || g_config_is_custom) {
+    return;
+  }
+  if (!math::is_zero(bmain->colorspace.scene_linear_to_xyz) &&
+      math::is_equal(bmain->colorspace.scene_linear_to_xyz,
+                     ocio::ACESCG_TO_XYZ,
+                     imb_working_space_compare_threshold))
+  {
+    return;
+  }
+  /* Convert the colors stored in the startup file, so they look the same as before. */
+  IMB_colormanagement_working_space_convert(
+      bmain, bmain->colorspace.scene_linear_to_xyz, math::invert(ocio::ACESCG_TO_XYZ), false);
+  STRNCPY(bmain->colorspace.scene_linear_name, acescg->name().c_str());
+  bmain->colorspace.scene_linear_to_xyz = ocio::ACESCG_TO_XYZ;
+}
+
 void IMB_colormanagement_working_space_init_startup(Main *bmain)
 {
   /* If using the default config, keep the one saved in the startup blend.

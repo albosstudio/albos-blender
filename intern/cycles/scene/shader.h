@@ -81,6 +81,9 @@ class Shader : public Node {
   NODE_SOCKET_API(EmissionSampling, emission_sampling_method)
   NODE_SOCKET_API(bool, use_transparent_shadow)
   NODE_SOCKET_API(bool, use_bump_map_correction)
+  /* Albos build: photon caustics, from the material settings (Caustics panel). */
+  NODE_SOCKET_API(bool, cast_caustics)
+  NODE_SOCKET_API(float, caustic_intensity)
   NODE_SOCKET_API(VolumeSampling, volume_sampling_method)
   NODE_SOCKET_API(int, volume_interpolation_method)
   NODE_SOCKET_API(float, volume_step_rate)
@@ -243,7 +246,6 @@ class ShaderManager {
   static thread_mutex lookup_table_mutex;
 
   unordered_map<const float *, size_t> bsdf_tables;
-  size_t thin_film_table_offset_;
 
   thread_spin_lock attribute_lock_;
 
@@ -256,7 +258,6 @@ class ShaderManager {
   float3 rec709_to_g;
   float3 rec709_to_b;
   string scene_linear_interop_id;
-  vector<float> thin_film_table;
 
   template<std::size_t n>
   size_t ensure_bsdf_table(DeviceScene *dscene, Scene *scene, const float (&table)[n])
@@ -267,8 +268,6 @@ class ShaderManager {
                                 Scene *scene,
                                 const float *table,
                                 const size_t n);
-
-  void compute_thin_film_table(const Transform &xyz_to_rgb);
 
   uint get_graph_kernel_features(ShaderGraph *graph);
 

@@ -2740,6 +2740,12 @@ static void rna_def_modifier_subsurf(BlenderRNA *brna)
        0,
        "Catmull-Clark",
        "Create a smooth curved surface using the Catmull-Clark subdivision scheme"},
+      {SUBSURF_TYPE_LOOP,
+       "LOOP",
+       0,
+       "Loop",
+       "Create a smooth curved surface using the Loop subdivision scheme, made for triangle "
+       "meshes. Other faces are triangulated first"},
       {SUBSURF_TYPE_SIMPLE, "SIMPLE", 0, "Simple", "Subdivide faces without changing shape"},
       {0, nullptr, 0, nullptr, nullptr},
   };
@@ -6683,7 +6689,8 @@ static void rna_def_modifier_remesh(BlenderRNA *brna)
       prop,
       "Adaptivity",
       "Reduces the final face count by simplifying geometry where detail is not needed, "
-      "generating triangles. A value greater than 0 disables Fix Poles.");
+      "generating triangles. A value greater than 0 disables Fix Poles. In Triangle mode: "
+      "smaller triangles where the surface curves, with Edge Length used on flat parts");
   RNA_def_property_update(prop, 0, "rna_Modifier_update");
 
   prop = RNA_def_property(srna, "use_remove_disconnected", PROP_BOOLEAN, PROP_NONE);

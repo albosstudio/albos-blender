@@ -30,6 +30,14 @@ KERNEL_DATA_ARRAY(uint, object_prim_offset)
 
 /* cameras */
 KERNEL_DATA_ARRAY(DecomposedTransform, camera_motion)
+KERNEL_DATA_ARRAY(float, bokeh_image)
+
+/* Albos build: photon caustics. The grid holds per cell the first photon (index + 1, 0 when
+ * empty), then per cell the photon count, then the number of photons stored. */
+KERNEL_DATA_ARRAY(KernelPhotonEmitter, photon_emitters)
+KERNEL_DATA_ARRAY(KernelPhotonTriangle, photon_triangles)
+KERNEL_DATA_ARRAY_WRITABLE(KernelPhoton, photons)
+KERNEL_DATA_ARRAY_WRITABLE(uint, photon_grid)
 
 /* triangles */
 KERNEL_DATA_ARRAY(uint, tri_shader)

@@ -195,6 +195,7 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
   kfilm->pass_volume_indirect = PASS_UNUSED;
   kfilm->pass_volume_scatter = PASS_UNUSED;
   kfilm->pass_volume_transmit = PASS_UNUSED;
+  kfilm->pass_caustics = PASS_UNUSED;
   kfilm->pass_volume_scatter_denoised = PASS_UNUSED;
   kfilm->pass_volume_transmit_denoised = PASS_UNUSED;
   kfilm->pass_volume_majorant = PASS_UNUSED;
@@ -360,6 +361,9 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
         break;
       case PASS_VOLUME_TRANSMIT:
         kfilm->pass_volume_transmit = kfilm->pass_stride;
+        break;
+      case PASS_CAUSTICS:
+        kfilm->pass_caustics = kfilm->pass_stride;
         break;
       case PASS_VOLUME_MAJORANT:
         kfilm->pass_volume_majorant = kfilm->pass_stride;

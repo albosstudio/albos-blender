@@ -35,7 +35,8 @@ bool device_kernel_has_intersection(DeviceKernel kernel)
           kernel == DEVICE_KERNEL_INTEGRATOR_INTERSECT_VOLUME_STACK ||
           kernel == DEVICE_KERNEL_INTEGRATOR_INTERSECT_DEDICATED_LIGHT ||
           kernel == DEVICE_KERNEL_INTEGRATOR_INTERSECT_MNEE ||
-          kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE);
+          kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE ||
+          kernel == DEVICE_KERNEL_PHOTON_TRACE);
 }
 
 bool device_kernel_has_gpu_function(DeviceKernel kernel)
@@ -180,6 +181,12 @@ const char *device_kernel_as_string(DeviceKernel kernel)
     /* Cryptomatte. */
     case DEVICE_KERNEL_CRYPTOMATTE_POSTPROCESS:
       return "cryptomatte_postprocess";
+
+    /* Albos build: photon caustics. */
+    case DEVICE_KERNEL_PHOTON_RESET:
+      return "photon_reset";
+    case DEVICE_KERNEL_PHOTON_TRACE:
+      return "photon_trace";
 
     /* Generic */
     case DEVICE_KERNEL_PREFIX_SUM:

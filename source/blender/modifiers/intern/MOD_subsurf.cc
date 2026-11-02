@@ -47,6 +47,8 @@
 #include "DEG_depsgraph.hh"
 #include "DEG_depsgraph_query.hh"
 
+#include "GEO_mesh_subdivide_loop.hh"
+
 #include "MOD_modifiertypes.hh"
 #include "MOD_ui_common.hh"
 
@@ -189,9 +191,34 @@ static ModifierData *modifier_get_last_enabled_for_mode(const Scene *scene,
 
 /* Modifier itself. */
 
+/* Albos build: Loop subdivision, done here on the CPU (OpenSubdiv's Loop scheme does not fit
+ * Blender's subdivision code, which is built around Catmull-Clark faces). */
+static Mesh *modify_mesh_loop(SubsurfModifierData *smd, const ModifierEvalContext *ctx, Mesh *mesh)
+{
+  geometry::LoopSubdivideParams params;
+  params.levels = subdiv_levels_for_modifier_get(smd, ctx);
+  params.use_creases = (smd->flags & eSubsurfModifierFlag_UseCrease) != 0;
+  params.use_limit_surface = (smd->flags & eSubsurfModifierFlag_UseRecursiveSubdivision) == 0;
+  params.preserve_corners = (smd->boundary_smooth == SUBSURF_BOUNDARY_SMOOTH_PRESERVE_CORNERS);
+  params.use_optimal_display = (smd->flags & eSubsurfModifierFlag_ControlEdges) &&
+                               !(ctx->flag & MOD_APPLY_TO_ORIGINAL);
+  std::string error;
+  Mesh *result = geometry::mesh_subdivide_loop(*mesh, params, error);
+  if (result == nullptr) {
+    if (!error.empty()) {
+      BKE_modifier_set_error(ctx->object, &smd->modifier, "%s", error.c_str());
+    }
+    return mesh;
+  }
+  return result;
+}
+
 static Mesh *modify_mesh(ModifierData *md, const ModifierEvalContext *ctx, Mesh *mesh)
 {
   Mesh *result = mesh;
+  if (reinterpret_cast<SubsurfModifierData *>(md)->subdivType == SUBSURF_TYPE_LOOP) {
+    return modify_mesh_loop(reinterpret_cast<SubsurfModifierData *>(md), ctx, mesh);
+  }
 #if !defined(WITH_OPENSUBDIV)
   BKE_modifier_set_error(ctx->object, md, "Disabled, built without OpenSubdiv");
   return result;
@@ -297,6 +324,10 @@ static void deform_matrices(ModifierData *md,
   /* Subsurf does not require extra space mapping, keep matrices as is. */
 
   SubsurfModifierData *smd = reinterpret_cast<SubsurfModifierData *>(md);
+  if (smd->subdivType == SUBSURF_TYPE_LOOP) {
+    /* Loop: the cage keeps the original positions. */
+    return;
+  }
   if (!BKE_subsurf_modifier_runtime_init(smd, (ctx->flag & MOD_APPLY_RENDER) != 0)) {
     return;
   }
@@ -328,6 +359,11 @@ static bool get_show_adaptive_options(const bContext *C, Panel *panel)
     return false;
   }
 
+  /* Cycles' adaptive subdivision has no Loop scheme. */
+  if (reinterpret_cast<SubsurfModifierData *>(md)->subdivType == SUBSURF_TYPE_LOOP) {
+    return false;
+  }
+
   return true;
 }
 
@@ -353,7 +389,11 @@ static void panel_draw(const bContext *C, Panel *panel)
   Depsgraph *depsgraph = CTX_data_depsgraph_pointer(C);
   SubsurfModifierData *smd = static_cast<SubsurfModifierData *>(ptr->data);
   Object *ob = static_cast<Object *>(ob_ptr.data);
-  if (ob->type == OB_MESH && BKE_subsurf_modifier_force_disable_gpu_evaluation_for_mesh(
+  const bool is_loop = (smd->subdivType == SUBSURF_TYPE_LOOP);
+  if (is_loop) {
+    /* Loop subdivision runs on the CPU, the GPU messages below do not apply. */
+  }
+  else if (ob->type == OB_MESH && BKE_subsurf_modifier_force_disable_gpu_evaluation_for_mesh(
                                  smd, id_cast<const Mesh *>(ob->data)))
   {
     layout.label(RPT_("Sharp edges or custom normals detected, disabling GPU subdivision"),
@@ -424,15 +464,21 @@ static void panel_draw(const bContext *C, Panel *panel)
 
     advanced_layout->prop(ptr, "use_limit_surface", UI_ITEM_NONE, std::nullopt, ICON_NONE);
 
+    /* Loop subdivision: exact limit positions (no Quality setting), UVs follow the faces
+     * linearly, custom normals are not kept. */
     ui::Layout &col = advanced_layout->column(true);
-    col.active_set((smd->flags & eSubsurfModifierFlag_UseAdaptiveSubdivision) ||
-                   RNA_boolean_get(ptr, "use_limit_surface"));
+    col.active_set(!is_loop && ((smd->flags & eSubsurfModifierFlag_UseAdaptiveSubdivision) ||
+                                RNA_boolean_get(ptr, "use_limit_surface")));
     col.prop(ptr, "quality", UI_ITEM_NONE, std::nullopt, ICON_NONE);
 
-    advanced_layout->prop(ptr, "uv_smooth", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    ui::Layout &uv_col = advanced_layout->column(true);
+    uv_col.active_set(!is_loop);
+    uv_col.prop(ptr, "uv_smooth", UI_ITEM_NONE, std::nullopt, ICON_NONE);
     advanced_layout->prop(ptr, "boundary_smooth", UI_ITEM_NONE, std::nullopt, ICON_NONE);
     advanced_layout->prop(ptr, "use_creases", UI_ITEM_NONE, std::nullopt, ICON_NONE);
-    advanced_layout->prop(ptr, "use_custom_normals", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    ui::Layout &normals_col = advanced_layout->column(true);
+    normals_col.active_set(!is_loop);
+    normals_col.prop(ptr, "use_custom_normals", UI_ITEM_NONE, std::nullopt, ICON_NONE);
   }
 
   modifier_error_message_draw(layout, ptr);

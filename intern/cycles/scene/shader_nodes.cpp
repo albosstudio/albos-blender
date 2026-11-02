@@ -2668,6 +2668,8 @@ NODE_DEFINE(PrincipledBsdfNode)
   SOCKET_IN_NORMAL(tangent, "Tangent", zero_float3(), SocketType::LINK_TANGENT);
 
   SOCKET_IN_FLOAT(transmission_weight, "Transmission Weight", 0.0f);
+  SOCKET_IN_FLOAT(abbe_number, "Abbe Number", 0.0f);
+  SOCKET_IN_FLOAT(transmission_depth, "Transmission Depth", 0.0f);
 
   SOCKET_IN_FLOAT(sheen_weight, "Sheen Weight", 0.0f);
   SOCKET_IN_FLOAT(sheen_roughness, "Sheen Roughness", 0.5f);
@@ -2684,6 +2686,8 @@ NODE_DEFINE(PrincipledBsdfNode)
 
   SOCKET_IN_FLOAT(thin_film_thickness, "Thin Film Thickness", 0.0f);
   SOCKET_IN_FLOAT(thin_film_ior, "Thin Film IOR", 1.33f);
+
+  SOCKET_IN_FLOAT(shadow_opacity, "Shadow Opacity", 1.0f);
 
   SOCKET_IN_FLOAT(surface_mix_weight, "SurfaceMixWeight", 0.0f, SocketType::SVM_INTERNAL);
 
@@ -2742,11 +2746,22 @@ void PrincipledBsdfNode::simplify_settings(Scene * /* scene */)
     disconnect_unused_input("Thin Film Thickness");
     disconnect_unused_input("Thin Film IOR");
   }
+
+  if (!has_nonzero_weight("Transmission Weight")) {
+    disconnect_unused_input("Abbe Number");
+    disconnect_unused_input("Transmission Depth");
+  }
 }
 
 bool PrincipledBsdfNode::has_surface_transparent()
 {
   if (input("Alpha")->link != nullptr || alpha < (1.0f - CLOSURE_WEIGHT_CUTOFF)) {
+    return true;
+  }
+
+  /* Shadow Opacity below 1 lets shadow rays through. */
+  if (input("Shadow Opacity")->link != nullptr || shadow_opacity < (1.0f - CLOSURE_WEIGHT_CUTOFF))
+  {
     return true;
   }
 
@@ -2873,8 +2888,12 @@ void PrincipledBsdfNode::compile(SVMCompiler &compiler)
           /* Thin film. */
           .thin_film_thickness = compiler.input_float("Thin Film Thickness"),
           .thin_film_ior = compiler.input_float("Thin Film IOR"),
-          /* Thin wall. */
+          /* Transmission (Albos build). */
+          .abbe_number = compiler.input_float("Abbe Number"),
+          .transmission_depth = compiler.input_float("Transmission Depth"),
+          /* Advanced. */
           .thin_wall = compiler.input_int("Thin Wall"),
+          .shadow_opacity = compiler.input_float("Shadow Opacity"),
       });
 }
 

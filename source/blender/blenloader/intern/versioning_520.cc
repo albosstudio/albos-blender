@@ -546,6 +546,46 @@ static void version_solid_color_width_height_defaults(Main &bmain)
   }
 }
 
+/* Albos build: Cast Caustics and Caustic Intensity moved from inputs of the Principled BSDF to
+ * the material settings (the Cycles add-on's "cycles" property group of the material). The old
+ * inputs are removed when the node is updated after loading, so their values are copied over
+ * here, while they still exist. */
+static void albos_version_cast_caustics_to_material(ID &material, const bNode &node)
+{
+  bool cast_caustics = false;
+  float caustic_intensity = 1.0f;
+  for (const bNodeSocket &socket : node.inputs) {
+    if (socket.default_value == nullptr || socket.link != nullptr) {
+      continue;
+    }
+    if (STREQ(socket.identifier, "Cast Caustics") && socket.type == SOCK_BOOLEAN) {
+      cast_caustics = static_cast<const bNodeSocketValueBoolean *>(socket.default_value)->value;
+    }
+    else if (STREQ(socket.identifier, "Caustic Intensity") && socket.type == SOCK_FLOAT) {
+      caustic_intensity = static_cast<const bNodeSocketValueFloat *>(socket.default_value)->value;
+    }
+  }
+  if (!cast_caustics) {
+    return;
+  }
+  IDProperty *system = IDP_ID_system_properties_ensure(&material);
+  IDProperty *cycles = IDP_GetPropertyTypeFromGroup(system, "cycles", IDP_GROUP);
+  if (cycles == nullptr) {
+    cycles = bke::idprop::create_group("cycles", IDP_FLAG_STATIC_TYPE).release();
+    IDP_AddToGroup(system, cycles);
+  }
+  for (const char *name : {"cast_caustics", "caustic_intensity"}) {
+    if (IDProperty *prop = IDP_GetPropertyFromGroup(cycles, name)) {
+      IDP_FreeFromGroup(cycles, prop);
+    }
+  }
+  IDP_AddToGroup(cycles,
+                 bke::idprop::create_bool("cast_caustics", true, IDP_FLAG_STATIC_TYPE).release());
+  IDP_AddToGroup(
+      cycles,
+      bke::idprop::create("caustic_intensity", caustic_intensity, IDP_FLAG_STATIC_TYPE).release());
+}
+
 void blo_do_versions_520(FileData *fd, Library * /*lib*/, Main *bmain)
 {
   /* Albos build: Remesh modifier Triangle mode settings. Checked by struct member rather than by
@@ -564,6 +604,22 @@ void blo_do_versions_520(FileData *fd, Library * /*lib*/, Main *bmain)
       }
     }
   }
+
+  /* Albos build: the Albos distribution of the Principled BSDF was removed. Files saved while it
+   * existed use Multiscatter GGX instead, its closest match. */
+  FOREACH_NODETREE_BEGIN (bmain, ntree, id) {
+    if (ntree->type == NTREE_SHADER) {
+      for (bNode &node : ntree->nodes) {
+        if (node.type_legacy == SH_NODE_BSDF_PRINCIPLED && node.custom1 == SHD_GLOSSY_ALBOS) {
+          node.custom1 = SHD_GLOSSY_MULTI_GGX;
+        }
+        if (node.type_legacy == SH_NODE_BSDF_PRINCIPLED && GS(id->name) == ID_MA) {
+          albos_version_cast_caustics_to_material(*id, node);
+        }
+      }
+    }
+  }
+  FOREACH_NODETREE_END;
 
   if (!MAIN_VERSION_FILE_ATLEAST(bmain, 502, 1)) {
     for (Scene &scene : bmain->scenes) {
