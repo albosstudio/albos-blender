@@ -878,6 +878,9 @@ class Session:
         if code != 0 and self.state != "cancelled" and self.error is None:
             if self.state == "blocked":
                 self.error = BLOCKED_HELP.format(self.output)
+            elif self.state == "locked":
+                # The Albos build's engine, copied into another Blender.
+                self.error = self.message
             else:
                 self.error = (self.message or f"Solver stopped (code {code})") + f". Log: {self.log}"
         return False

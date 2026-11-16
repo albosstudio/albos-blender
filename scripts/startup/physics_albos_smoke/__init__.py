@@ -3,13 +3,15 @@
 """
 Albos Pyro: GPU sparse smoke and fire solver. Add > Volume > Pyro adds the simulation; Physics tab >
 Pyro makes meshes its sources, colliders and sinks. The solver itself is bin/albos_smoke.exe (GPU
-and CPU), built from intern/albos_smoke with build.bat.
+and CPU): the Albos Pyro engine, a separate program by Thomas Albos with its own license
+(bin/PYRO ENGINE LICENSE.txt). Its source is private and not part of this Blender source.
 
 Two ways to ship the same code:
   - Part of the Albos build (scripts/startup/physics_albos_smoke), like Blender's own physics
     panels. Its Physics tab button is in bl_ui/properties_physics_common.py.
-  - The Pyro add-on for official Blender (intern/albos_smoke/package_addon.py copies this folder,
-    adds blender_manifest.toml and the solver's libraries). It adds its own Physics tab button.
+  - The Pyro add-on for official Blender (the engine's packaging script copies this folder, adds
+    blender_manifest.toml, the add-on's engine and its libraries). It adds its own Physics tab
+    button.
 """
 
 if "properties" in locals():
