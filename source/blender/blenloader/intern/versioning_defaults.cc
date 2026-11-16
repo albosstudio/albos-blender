@@ -462,13 +462,29 @@ static void albos_update_defaults_scene(Scene *scene)
   IDProperty *cycles = albos_cycles_scene_properties(scene);
   /* Render on the GPU (OptiX by default in the preferences); falls back to the CPU. */
   albos_cycles_set_int(cycles, "device", 1);
-  /* Sampling: 32 to 512 samples, noise threshold 0.01 but off, no denoising. */
-  albos_cycles_set_int(cycles, "samples", 512);
-  albos_cycles_set_int(cycles, "adaptive_min_samples", 32);
+  /* Render sampling: noise threshold 0.01, 32 to 512 samples. */
+  albos_cycles_set_int(cycles, "use_adaptive_sampling", true);
   albos_cycles_set_float(cycles, "adaptive_threshold", 0.01f);
-  albos_cycles_set_int(cycles, "use_adaptive_sampling", false);
+  albos_cycles_set_int(cycles, "adaptive_min_samples", 32);
+  albos_cycles_set_int(cycles, "samples", 512);
+  /* Viewport sampling: noise threshold 0.02, 128 to 1024 samples. */
+  albos_cycles_set_int(cycles, "use_preview_adaptive_sampling", true);
+  albos_cycles_set_float(cycles, "preview_adaptive_threshold", 0.02f);
+  albos_cycles_set_int(cycles, "preview_adaptive_min_samples", 128);
+  albos_cycles_set_int(cycles, "preview_samples", 1024);
+  /* Denoising off, but ready to use: viewport Automatic and render OpenImageDenoise, both on the
+   * GPU. */
   albos_cycles_set_int(cycles, "use_denoising", false);
+  albos_cycles_set_int(cycles, "denoiser", 4); /* OPENIMAGEDENOISE */
+  albos_cycles_set_int(cycles, "denoising_use_gpu", true);
   albos_cycles_set_int(cycles, "use_preview_denoising", false);
+  albos_cycles_set_int(cycles, "preview_denoiser", 0); /* AUTO */
+  albos_cycles_set_int(cycles, "preview_denoising_use_gpu", true);
+  /* Lights: no light tree. */
+  albos_cycles_set_int(cycles, "use_light_tree", false);
+  /* Advanced: blue-noise pattern, a new noise pattern every frame. */
+  albos_cycles_set_int(cycles, "sampling_pattern", 2); /* BLUE_NOISE */
+  albos_cycles_set_int(cycles, "use_animated_seed", true);
   /* Light paths. */
   albos_cycles_set_int(cycles, "max_bounces", 16);
   albos_cycles_set_int(cycles, "diffuse_bounces", 6);

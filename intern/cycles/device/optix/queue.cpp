@@ -93,6 +93,7 @@ bool OptiXDeviceQueue::enqueue(DeviceKernel kernel,
     /* Albos build: photon count and pass index travel in the init kernel slots. */
     set_launch_param(offsetof(KernelParamsOptiX, num_tiles), sizeof(int32_t), 3);
     set_launch_param(offsetof(KernelParamsOptiX, max_tile_work_size), sizeof(int32_t), 4);
+    set_launch_param(offsetof(KernelParamsOptiX, shader_eval_offset), sizeof(int32_t), 5);
   }
 
   if (kernel == DEVICE_KERNEL_INTEGRATOR_INIT_FROM_CAMERA) {

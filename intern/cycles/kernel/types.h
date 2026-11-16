@@ -1098,6 +1098,18 @@ struct ccl_align(16) ShaderData {
   float wavelength_candidate;
   float wavelength_pending;
 
+  /* Albos build: nested dielectrics (see kernel/integrator/nested_dielectric.h). The IOR on the
+   * other side of the surface, which refractive closures divide their IOR by (1.0 without
+   * nesting), and the material's own IOR, written by those closures. */
+  float nested_ior_outside;
+  float nested_ior_self;
+  /* The color light takes on going through the surface (Base Color tint), applied where a
+   * higher priority object overlaps the surface and it is skipped, and the absorption per unit of
+   * distance inside (Transmission Depth), applied along the way while the object is around the
+   * path. */
+  Spectrum nested_tint;
+  Spectrum nested_absorption;
+
   /* Closure weights summed directly, so we can evaluate
    * emission and shadow transparency with MAX_CLOSURE 0. */
   Spectrum closure_emission_background;
@@ -1580,7 +1592,8 @@ struct KernelLight {
   float max_bounces;
   float strength[3];
   int use_caustics;
-  int pad;
+  /* Albos build: this lamp sends out caustic photons (all lamps, or the chosen ones). */
+  int use_caustic_photons;
   union {
     KernelSpotLight spot;
     KernelAreaLight area;
@@ -1724,6 +1737,9 @@ struct KernelParticle {
 };
 static_assert_align(KernelParticle, 16);
 
+/* Albos build: most overlapping nested dielectric objects a path keeps track of. */
+#define NESTED_STACK_SIZE 4
+
 struct KernelShader {
   float constant_emission[3];
   float cryptomatte_id;
@@ -1735,7 +1751,8 @@ struct KernelShader {
    * and how strong its caustics are ("Caustic Intensity"). */
   int use_caustic_photons;
   float caustic_intensity;
-  int pad1;
+  /* Albos build: Nested Priority from the material settings, 0 for no nesting. */
+  int nested_priority;
   int pad2;
   int pad3;
 };

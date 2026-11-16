@@ -210,6 +210,22 @@ ccl_device void osl_closure_reflection_setup(KernelGlobals kg,
   sd->flag |= bsdf_microfacet_ggx_setup(bsdf);
 }
 
+/* Albos build: nested dielectrics. OSL closures get the IOR already inverted on the back side;
+ * records the material's own IOR and returns the IOR relative to the other side. */
+ccl_device_inline float osl_nested_ior(ccl_private ShaderData *sd, const float ior)
+{
+  if (!(ior > 0.0f)) {
+    return ior;
+  }
+  const bool backfacing = (sd->flag & SD_BACKFACING);
+  const float ior_absolute = backfacing ? 1.0f / ior : ior;
+  sd->nested_ior_self = ior_absolute;
+  if (sd->nested_ior_outside == 1.0f) {
+    return ior;
+  }
+  return backfacing ? sd->nested_ior_outside / ior_absolute : ior_absolute / sd->nested_ior_outside;
+}
+
 ccl_device void osl_closure_refraction_setup(KernelGlobals kg,
                                              ccl_private ShaderData *sd,
                                              const PathRayVisibility path_visibility,
@@ -229,7 +245,7 @@ ccl_device void osl_closure_refraction_setup(KernelGlobals kg,
   }
 
   bsdf->N = maybe_ensure_valid_specular_reflection(sd, safe_normalize_fallback(closure->N, sd->N));
-  bsdf->ior = closure->ior;
+  bsdf->ior = osl_nested_ior(sd, closure->ior);
   bsdf->alpha_x = bsdf->alpha_y = 0.0f;
 
   sd->flag |= bsdf_microfacet_ggx_refraction_setup(bsdf);
@@ -311,7 +327,7 @@ ccl_device void osl_closure_dielectric_bsdf_setup(KernelGlobals kg,
   bsdf->N = maybe_ensure_valid_specular_reflection(sd, safe_normalize_fallback(closure->N, sd->N));
   bsdf->alpha_x = closure->alpha_x;
   bsdf->alpha_y = closure->alpha_y;
-  bsdf->ior = closure->ior;
+  bsdf->ior = osl_nested_ior(sd, closure->ior);
   bsdf->T = closure->T;
 
   bool preserve_energy = false;

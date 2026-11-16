@@ -382,12 +382,14 @@ ccl_gpu_kernel(GPU_KERNEL_BLOCK_NUM_THREADS, GPU_KERNEL_MAX_REGISTERS)
                              ccl_global float *render_buffer,
                              const int work_size,
                              const int num_photons,
-                             const int pass)
+                             const int pass,
+                             const int photon_start)
 {
   const int global_index = ccl_gpu_global_id_x();
 
   if (ccl_gpu_kernel_within_bounds(global_index, work_size)) {
-    for (int i = global_index; i < num_photons; i += work_size) {
+    const int i = photon_start + global_index;
+    if (i < num_photons) {
       ccl_gpu_kernel_call(
           photon_trace<KERNEL_FEATURE_NODE_MASK_SURFACE & ~KERNEL_FEATURE_NODE_RAYTRACE>(
               nullptr, global_index, i, num_photons, pass));

@@ -546,6 +546,7 @@ bool Session::delayed_reset_buffer_params()
   buffer_params_.use_transparent_background = scene->background->get_transparent();
 
   /* Tile and work scheduling. */
+  tile_manager_.set_tile_order(params.tile_order);
   tile_manager_.reset_scheduling(buffer_params_, get_effective_tile_size());
 
   return true;

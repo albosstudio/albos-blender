@@ -215,14 +215,14 @@ static void node_declare(NodeDeclarationBuilder &b)
       .short_label("Weight")
       .description("Blend between transmission and other base layer components");
 #define SOCK_TRANSMISSION_WEIGHT_ID 18
-  transmission.add_input<decl::Float>("Abbe Number"_ustr)
+  transmission.add_input<decl::Float>("Dispersion Coefficient"_ustr)
       .default_value(0.0f)
       .min(0.0f)
       .max(200.0f)
       .description(
-          "Dispersion: how much the glass splits light into rainbow colors. Lower numbers split "
-          "more: dense flint glass about 30, flint glass 36, diamond 55, water 56, crown glass 59. "
-          "0 turns dispersion off, which renders fastest");
+          "How much the glass splits light into rainbow colors, as an Abbe number. Lower values split "
+          "more: dense flint glass about 30, flint glass 36, diamond 55, water 56, crown glass "
+          "59. 0 turns dispersion off, which renders fastest");
 #define SOCK_ABBE_NUMBER_ID 19
   transmission.add_input<decl::Float>("Transmission Depth"_ustr)
       .default_value(0.0f)

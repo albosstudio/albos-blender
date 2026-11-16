@@ -12,7 +12,11 @@
 
 #include "MEM_guardedalloc.h"
 
+#include "BLI_array.hh"
 #include "BLI_listbase.h"
+#include "BLI_math_vector.h"
+#include "BLI_math_vector.hh"
+#include "BLI_task.hh"
 #include "BLI_math_matrix.hh"
 #include "BLI_string.h"
 #include "BLI_utildefines.h"
@@ -120,6 +124,8 @@ static void volume_batch_cache_clear(Volume *volume)
   for (DRWVolumeGrid &grid : cache->grids) {
     MEM_SAFE_DELETE(grid.name);
     GPU_TEXTURE_FREE_SAFE(grid.texture);
+    MEM_SAFE_DELETE(grid.densities);
+    GPU_TEXTURE_FREE_SAFE(grid.shadow_texture);
   }
   cache->grids.free_no_destruct();
 
@@ -329,6 +335,14 @@ static DRWVolumeGrid *volume_grid_cache_get(const Volume *volume,
     if (cache_grid->texture != nullptr) {
       GPU_texture_swizzle_set(cache_grid->texture, (channels == 3) ? "rgb1" : "rrr1");
       GPU_texture_extend_mode(cache_grid->texture, GPU_SAMPLER_EXTEND_MODE_CLAMP_TO_BORDER);
+      if (channels == 1) {
+        /* Albos build: keep the densities for viewport volume lighting. */
+        const size_t n = size_t(dense_grid.resolution[0]) * dense_grid.resolution[1] *
+                         dense_grid.resolution[2];
+        cache_grid->densities = MEM_new_array_uninitialized<float>(n, __func__);
+        memcpy(cache_grid->densities, dense_grid.voxels, n * sizeof(float));
+        copy_v3_v3_int(cache_grid->resolution, dense_grid.resolution);
+      }
       BKE_volume_dense_float_grid_clear(&dense_grid);
     }
     else {
@@ -346,6 +360,121 @@ DRWVolumeGrid *DRW_volume_batch_cache_get_grid(Volume *volume,
   VolumeBatchCache *cache = volume_batch_cache_get(volume);
   DRWVolumeGrid *grid = volume_grid_cache_get(volume, volume_grid, cache);
   return (grid->texture != nullptr) ? grid : nullptr;
+}
+
+/* Albos build: light transmittance for one directional light, swept slice by slice away from
+ * the light. Each voxel takes the transmittance of the point one slice closer to the light and
+ * dims it by the density in between, so the cost is one lookup per voxel. */
+static void volume_shadow_sweep(const float *rho,
+                                const int3 res,
+                                const float3 dir,
+                                const float extinction,
+                                MutableSpan<float> T)
+{
+  int a = 0;
+  for (int k = 1; k < 3; k++) {
+    if (fabsf(dir[k]) > fabsf(dir[a])) {
+      a = k;
+    }
+  }
+  const int b = (a + 1) % 3, c = (a + 2) % 3;
+  /* Step to the neighbouring slice towards the light. */
+  const float3 step = dir / fabsf(dir[a]);
+  const float step_len = math::length(step);
+  const int sign = dir[a] > 0.0f ? 1 : -1;
+  const int64_t stride[3] = {1, res.x, int64_t(res.x) * res.y};
+
+  auto index = [&](const int ia, const int ib, const int ic) {
+    return ia * stride[a] + ib * stride[b] + ic * stride[c];
+  };
+  /* Bilinear lookup of field f within slice ia; outside the grid there's no smoke. */
+  auto lookup = [&](const float *f, const int ia, const float fb, const float fc, const float outside) {
+    const int b0 = int(floorf(fb)), c0 = int(floorf(fc));
+    const float tb = fb - b0, tc = fc - c0;
+    float v = 0.0f;
+    for (int k = 0; k < 4; k++) {
+      const int ib = b0 + (k & 1), ic = c0 + (k >> 1);
+      const float w = ((k & 1) ? tb : 1.0f - tb) * ((k >> 1) ? tc : 1.0f - tc);
+      const bool in = ib >= 0 && ib < res[b] && ic >= 0 && ic < res[c];
+      v += w * (in ? f[index(ia, ib, ic)] : outside);
+    }
+    return v;
+  };
+
+  const int first = sign > 0 ? res[a] - 1 : 0;
+  for (int n = 0; n < res[a]; n++) {
+    const int ia = first - sign * n;
+    const int up = ia + sign;
+    threading::parallel_for(IndexRange(res[c]), 8, [&](const IndexRange range) {
+      for (const int ic : range) {
+        for (int ib = 0; ib < res[b]; ib++) {
+          const int64_t i = index(ia, ib, ic);
+          if (up < 0 || up >= res[a]) {
+            T[i] = 1.0f;
+            continue;
+          }
+          const float fb = ib + step[b], fc = ic + step[c];
+          const float t_up = lookup(T.data(), up, fb, fc, 1.0f);
+          const float rho_up = lookup(rho, up, fb, fc, 0.0f);
+          const float rho_mid = 0.5f * (rho[i] + rho_up);
+          T[i] = t_up * expf(-extinction * std::max(0.0f, rho_mid) * step_len);
+        }
+      }
+    });
+  }
+}
+
+gpu::Texture *DRW_volume_grid_shadow_get(DRWVolumeGrid *grid,
+                                         const Span<float4> lights,
+                                         const float extinction)
+{
+  if (grid == nullptr || grid->densities == nullptr || lights.is_empty()) {
+    return nullptr;
+  }
+  float key[17] = {0.0f};
+  key[0] = extinction;
+  const int num = std::min<int>(int(lights.size()), 4);
+  for (int l = 0; l < num; l++) {
+    copy_v4_v4(&key[1 + 4 * l], lights[l]);
+  }
+  if (grid->shadow_texture && memcmp(key, grid->shadow_key, sizeof(key)) == 0) {
+    return grid->shadow_texture;
+  }
+  GPU_TEXTURE_FREE_SAFE(grid->shadow_texture);
+  memcpy(grid->shadow_key, key, sizeof(key));
+
+  const int3 res(grid->resolution[0], grid->resolution[1], grid->resolution[2]);
+  const int64_t n = int64_t(res.x) * res.y * res.z;
+  Array<float> result(n, 0.0f);
+  Array<float> T(n);
+  float total = 0.0f;
+  for (int l = 0; l < num; l++) {
+    const float3 dir = math::normalize(float3(lights[l]));
+    const float w = std::max(1e-4f, lights[l].w);
+    volume_shadow_sweep(grid->densities, res, dir, extinction, T);
+    threading::parallel_for(IndexRange(n), 1 << 16, [&](const IndexRange range) {
+      for (const int64_t i : range) {
+        result[i] += w * T[i];
+      }
+    });
+    total += w;
+  }
+  threading::parallel_for(IndexRange(n), 1 << 16, [&](const IndexRange range) {
+    for (const int64_t i : range) {
+      result[i] /= total;
+    }
+  });
+  grid->shadow_texture = GPU_texture_create_3d("volume_shadow",
+                                               UNPACK3(res),
+                                               1,
+                                               gpu::TextureFormat::SFLOAT_16,
+                                               GPU_TEXTURE_USAGE_SHADER_READ,
+                                               result.data());
+  if (grid->shadow_texture) {
+    GPU_texture_swizzle_set(grid->shadow_texture, "rrr1");
+    GPU_texture_extend_mode(grid->shadow_texture, GPU_SAMPLER_EXTEND_MODE_EXTEND);
+  }
+  return grid->shadow_texture;
 }
 
 }  // namespace blender::draw

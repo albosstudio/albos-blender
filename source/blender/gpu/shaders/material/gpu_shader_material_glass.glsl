@@ -11,6 +11,7 @@
 void node_bsdf_glass(float4 color,
                      float roughness,
                      float ior,
+                     float dispersion_coefficient,
                      float3 N,
                      float weight,
                      float thin_film_thickness,

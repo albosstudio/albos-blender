@@ -179,15 +179,16 @@ ccl_device_inline ShaderEvalResult integrate_sun_lights(
   const float ray_time = INTEGRATOR_STATE(state, ray, time);
   const int lamp_offset = integrator_shade_background_cache_miss_get_resume_offset(state);
 
-  /* Photon caustics: sun light reaching this path is already in the photons. */
-  if (photon_path_skips_lamps(kg, state)) {
-    return SHADER_EVAL_EMPTY;
-  }
+  /* Photon caustics: light from suns that send photons is already in them. */
+  const bool skip_photon_lamps = photon_path_skips_lamps(kg, state);
 
   for (int lamp = lamp_offset; lamp < kernel_data.integrator.num_lights; lamp++) {
     const ccl_global KernelLight *klight = &kernel_data_fetch(lights, lamp);
 
     if (klight->type != LIGHT_SUN || !(klight->shader_id & SHADER_USE_MIS)) {
+      continue;
+    }
+    if (skip_photon_lamps && klight->use_caustic_photons) {
       continue;
     }
 

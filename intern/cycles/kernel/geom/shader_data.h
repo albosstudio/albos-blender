@@ -56,9 +56,14 @@ ccl_device_inline
    * shader evaluation. */
   sd->u = isect->u;
   sd->v = isect->v;
-  sd->ray_length = isect->t;  sd->wavelength = 0.0f;
+  sd->ray_length = isect->t;
+  sd->wavelength = 0.0f;
   sd->wavelength_candidate = 0.0f;
   sd->wavelength_pending = 0.0f;
+  sd->nested_ior_outside = 1.0f;
+  sd->nested_ior_self = 1.0f;
+  sd->nested_tint = one_spectrum();
+  sd->nested_absorption = zero_spectrum();
   sd->type = isect->type;
   sd->object = isect->object;
   sd->object_flag = kernel_data_fetch(object_flag, sd->object);
@@ -175,9 +180,14 @@ ccl_device_inline void shader_setup_from_sample(KernelGlobals kg,
   sd->u = u;
   sd->v = v;
   sd->time = time;
-  sd->ray_length = t;  sd->wavelength = 0.0f;
+  sd->ray_length = t;
+  sd->wavelength = 0.0f;
   sd->wavelength_candidate = 0.0f;
   sd->wavelength_pending = 0.0f;
+  sd->nested_ior_outside = 1.0f;
+  sd->nested_ior_self = 1.0f;
+  sd->nested_tint = one_spectrum();
+  sd->nested_absorption = zero_spectrum();
 
   sd->flag = kernel_data_fetch(shaders, (sd->shader & SHADER_MASK)).flags;
   sd->object_flag = 0;
@@ -321,9 +331,14 @@ ccl_device void shader_setup_from_curve(KernelGlobals kg,
   sd->u = u;
   sd->v = 0.0f;
   sd->time = 0.5f;
-  sd->ray_length = 0.0f;  sd->wavelength = 0.0f;
+  sd->ray_length = 0.0f;
+  sd->wavelength = 0.0f;
   sd->wavelength_candidate = 0.0f;
   sd->wavelength_pending = 0.0f;
+  sd->nested_ior_outside = 1.0f;
+  sd->nested_ior_self = 1.0f;
+  sd->nested_tint = one_spectrum();
+  sd->nested_absorption = zero_spectrum();
 
   /* Shader */
   sd->shader = kernel_data_fetch(curves, prim).shader_id;
@@ -409,9 +424,14 @@ ccl_device_inline void shader_setup_from_background(KernelGlobals kg,
   sd->flag = kernel_data_fetch(shaders, (sd->shader & SHADER_MASK)).flags;
   sd->object_flag = 0;
   sd->time = ray_time;
-  sd->ray_length = FLT_MAX;  sd->wavelength = 0.0f;
+  sd->ray_length = FLT_MAX;
+  sd->wavelength = 0.0f;
   sd->wavelength_candidate = 0.0f;
   sd->wavelength_pending = 0.0f;
+  sd->nested_ior_outside = 1.0f;
+  sd->nested_ior_self = 1.0f;
+  sd->nested_tint = one_spectrum();
+  sd->nested_absorption = zero_spectrum();
 
   sd->object = OBJECT_NONE;
   sd->prim = PRIM_NONE;
@@ -452,9 +472,14 @@ ccl_device_inline void shader_setup_from_volume(ccl_private ShaderData *ccl_rest
   sd->flag = 0;
   sd->object_flag = 0;
   sd->time = ray->time;
-  sd->ray_length = 0.0f; /* todo: can we set this to some useful value? */  sd->wavelength = 0.0f;
+  sd->ray_length = 0.0f; /* todo: can we set this to some useful value? */
+  sd->wavelength = 0.0f;
   sd->wavelength_candidate = 0.0f;
   sd->wavelength_pending = 0.0f;
+  sd->nested_ior_outside = 1.0f;
+  sd->nested_ior_self = 1.0f;
+  sd->nested_tint = one_spectrum();
+  sd->nested_absorption = zero_spectrum();
 
   /* TODO: fill relevant fields for texture coordinates. */
   sd->object = object;

@@ -66,8 +66,8 @@ void BlenderSync::sync_light(BObjectInfo &b_ob_info, Light *light)
   light->set_cast_shadow(b_light.mode & blender::LA_SHADOW);
   light->set_use_mis(get_boolean(clight, "use_multiple_importance_sampling"));
 
-  /* caustics light */
-  light->set_use_caustics(get_boolean(clight, "is_caustics_light"));
+  /* Albos build: Shadow Caustics (MNEE) removed, photon caustics only. */
+  light->set_cast_caustic_photons(get_boolean(clight, "cast_caustics"));
 
   light->set_max_bounces(get_int(clight, "max_bounces"));
 
@@ -135,9 +135,6 @@ void BlenderSync::sync_background_light(blender::bScreen *b_screen, blender::Vie
 
       light->set_use_mis(sample_as_light);
       light->set_max_bounces(get_int(cworld, "max_bounces"));
-
-      /* Caustic light. */
-      light->set_use_caustics(get_boolean(cworld, "is_caustics_light"));
 
       light->set_cast_shadow(get_boolean(cworld, "use_shadows"));
 

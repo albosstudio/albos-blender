@@ -80,6 +80,7 @@ class PathTraceWork {
 
   /* Trace a pass of photons into the photon map, replacing the previous one. */
   virtual void trace_photons(const int /*num_photons*/, const int /*pass*/) {}
+  /* Caustics Mode Cached: the photon map holds the render's single pass. */
 
   /* Copy render result from this work to the corresponding place of the GPU display.
    *

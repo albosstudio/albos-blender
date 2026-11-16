@@ -2,10 +2,14 @@
  *
  * SPDX-License-Identifier: Apache-2.0 */
 
+#include <algorithm>
+#include <cmath>
+
 #include "device/device.h"
 
 #include "scene/background.h"
 #include "scene/film.h"
+#include "scene/camera.h"
 #include "scene/integrator.h"
 #include "scene/light.h"
 #include "scene/light_tree.h"
@@ -100,6 +104,7 @@ NODE_ABSTRACT_DEFINE(Light)
   SOCKET_BOOLEAN(cast_shadow, "Cast Shadow", true);
   SOCKET_BOOLEAN(use_mis, "Use Mis", false);
   SOCKET_BOOLEAN(use_caustics, "Shadow Caustics", false);
+  SOCKET_BOOLEAN(cast_caustic_photons, "Cast Caustic Photons", false);
 
   SOCKET_INT(max_bounces, "Max Bounces", 1024);
 
@@ -1704,8 +1709,46 @@ void LightManager::device_update_photons(DeviceScene *dscene, Scene *scene)
   kintegrator->photon_num_emitters = 0;
   kintegrator->photon_world = 0;
 
+  /* Which lamps send photons: all of them, or only those with Cast Caustics on. */
+  {
+    vector<const Light *> lights_by_object(scene->objects.size(), nullptr);
+    for (const Object *object : scene->objects) {
+      if (object->get_geometry()->is_light() && object->index >= 0 &&
+          object->index < int(lights_by_object.size()))
+      {
+        lights_by_object[object->index] = static_cast<const Light *>(object->get_geometry());
+      }
+    }
+    KernelLight *klights_rw = dscene->lights.data();
+    bool changed = false;
+    for (int lamp = 0; klights_rw && lamp < kintegrator->num_lights; lamp++) {
+      const int object_id = klights_rw[lamp].object_id;
+      const Light *light = (object_id >= 0 && object_id < int(lights_by_object.size())) ?
+                               lights_by_object[object_id] :
+                               nullptr;
+      const int emits = (!integrator->get_photon_chosen_lights() ||
+                         (light && light->get_cast_caustic_photons())) ?
+                            1 :
+                            0;
+      if (klights_rw[lamp].use_caustic_photons != emits) {
+        klights_rw[lamp].use_caustic_photons = emits;
+        changed = true;
+      }
+    }
+    if (changed) {
+      dscene->lights.copy_to_device();
+    }
+  }
+
+  /* Photon Multiplier: photons per pixel of the image, every sample. */
+  const Camera *camera = scene->camera;
+  const double pixels = double(max(camera->get_full_width(), 1)) *
+                        double(max(camera->get_full_height(), 1));
+  const double wanted = double(max(integrator->get_photon_multiplier(), 0.0f)) * pixels;
   const int photons_per_sample = integrator->get_use_photon_caustics() ?
-                                     clamp(integrator->get_photon_count(), 0, PHOTON_MAX_PER_PASS) :
+                                     int(std::max(0.0,
+                                                  std::min(wanted,
+                                                           double(PHOTON_MAX_PER_PASS)))) :
                                      0;
   const float radius = max(integrator->get_photon_radius(), 1e-6f);
 
@@ -1767,6 +1810,9 @@ void LightManager::device_update_photons(DeviceScene *dscene, Scene *scene)
   for (int lamp = 0; klights && lamp < kintegrator->num_lights && !targets.empty(); lamp++) {
     const KernelLight &klight = klights[lamp];
     const bool is_world = (klight.type == LIGHT_BACKGROUND);
+    if (!is_world && !klight.use_caustic_photons) {
+      continue; /* Photon Lights: not one of the chosen lights. */
+    }
     if (!(klight.type == LIGHT_POINT || klight.type == LIGHT_SPOT || klight.type == LIGHT_AREA ||
           klight.type == LIGHT_SUN || is_world))
     {
@@ -1829,10 +1875,11 @@ void LightManager::device_update_photons(DeviceScene *dscene, Scene *scene)
 
   /* Emissive meshes: their triangles that use Emission Sampling, picked by area, paired with
    * every target. Camera paths skip exactly this light on caustic chains (see
-   * photon_mesh_light_emits), so the same triangles must be used here. */
+   * photon_mesh_light_emits), so the same triangles must be used here. With Photon Lights set to
+   * Chosen Lights, only lamps send photons. */
   vector<KernelPhotonTriangle> triangles;
   for (const Object *object : scene->objects) {
-    if (targets.empty()) {
+    if (targets.empty() || integrator->get_photon_chosen_lights()) {
       break;
     }
     const Geometry *geom = object->get_geometry();
@@ -1971,8 +2018,10 @@ void LightManager::device_update_photons(DeviceScene *dscene, Scene *scene)
   }
 
   /* Storage for one pass of photons. */
-  const int samples_per_pass = clamp(
-      PHOTON_MAX_PER_PASS / max(photons_per_sample, 1), 1, PHOTON_MAX_SAMPLES_PER_PASS);
+  const int samples_per_pass =
+                                        clamp(PHOTON_MAX_PER_PASS / max(photons_per_sample, 1),
+                                              1,
+                                              PHOTON_MAX_SAMPLES_PER_PASS);
   const int capacity = min(photons_per_sample * samples_per_pass, PHOTON_MAX_PER_PASS);
   int grid_size = 1 << 16;
   while (grid_size < capacity && grid_size < (1 << 25)) {

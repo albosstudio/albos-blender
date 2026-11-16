@@ -192,6 +192,7 @@ set(SRC_KERNEL_INTEGRATOR_HEADERS
   integrator/megakernel.h
   integrator/mnee.h
   integrator/path_state.h
+  integrator/nested_dielectric.h
   integrator/photon.h
   integrator/photon_trace.h
   integrator/shade_background.h

@@ -8,6 +8,7 @@
 
 #include "kernel/bvh/bvh.h"
 
+#include "kernel/integrator/nested_dielectric.h"
 #include "kernel/integrator/photon.h"
 #include "kernel/integrator/shade_surface.h"
 #include "kernel/integrator/volume_shader.h"
@@ -652,6 +653,14 @@ ccl_device void photon_trace(KernelGlobals kg,
     }
 #endif
 
+    /* Nested dielectrics: absorption inside the object around the photon on the way here. */
+    if (kernel_data.integrator.use_nested_dielectrics) {
+      flux *= nested_transmittance(kg, state, isect.t - ray.tmin);
+      if (is_zero(flux)) {
+        return;
+      }
+    }
+
     ShaderData sd;
     shader_setup_from_ray(kg, &sd, &ray, &isect);
 
@@ -669,6 +678,30 @@ ccl_device void photon_trace(KernelGlobals kg,
       continue;
     }
 #endif
+
+    /* Nested dielectrics, the same way as camera paths (see integrate_surface()). */
+    const int nest_priority = nested_priority(kg, &sd);
+    if (nest_priority > 0) {
+      float ior_outside;
+      if (nested_surface_is_skipped(kg, state, &sd, nest_priority, &ior_outside)) {
+        surface_shader_eval<node_feature_mask>(
+            kg, state, &sd, nullptr, PATH_RAY_VISIBILITY_TRANSMIT, PATH_RAY_REFLECT);
+        flux *= sd.nested_tint;
+        nested_enter_exit(kg, state, &sd, nest_priority);
+#ifdef __VOLUME__
+        volume_stack_enter_exit<false>(kg, state, &sd);
+#endif
+        if (++transparent_bounce >= kernel_data.integrator.transparent_max_bounce) {
+          return;
+        }
+        ray.tmin = intersection_t_offset(isect.t);
+        ray.tmax = FLT_MAX;
+        ray.self.object = sd.object;
+        ray.self.prim = sd.prim;
+        continue;
+      }
+      sd.nested_ior_outside = ior_outside;
+    }
 
     if (!photon_shader_casts_caustics(kg, sd.shader)) {
       /* Landed on a receiver. Photons that came straight from the light are direct light, which
@@ -758,6 +791,11 @@ ccl_device void photon_trace(KernelGlobals kg,
       if (is_zero(flux)) {
         return;
       }
+    }
+
+    /* Going through the surface: into or out of a nested dielectric. */
+    if (nest_priority > 0 && (label & LABEL_TRANSMIT) && !(label & LABEL_TRANSPARENT)) {
+      nested_enter_exit(kg, state, &sd, nest_priority);
     }
 
 #ifdef __VOLUME__

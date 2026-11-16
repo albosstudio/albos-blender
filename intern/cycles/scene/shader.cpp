@@ -52,6 +52,7 @@ NODE_DEFINE(Shader)
   SOCKET_BOOLEAN(use_bump_map_correction, "Bump Map Correction", true);
   SOCKET_BOOLEAN(cast_caustics, "Cast Caustics", false);
   SOCKET_FLOAT(caustic_intensity, "Caustic Intensity", 1.0f);
+  SOCKET_INT(nested_priority, "Nested Priority", 0);
 
   static NodeEnum volume_sampling_method_enum;
   volume_sampling_method_enum.insert("distance", VOLUME_SAMPLING_DISTANCE);
@@ -624,6 +625,7 @@ void ShaderManager::device_update_common(Device * /*device*/,
 
   KernelShader *kshader = dscene->shaders.alloc(scene->shaders.size());
   bool has_transparent_shadow = false;
+  bool use_nested_dielectrics = false;
 
   for (Shader *shader : scene->shaders) {
     uint flag = 0;
@@ -707,7 +709,15 @@ void ShaderManager::device_update_common(Device * /*device*/,
       for (ShaderNode *node : shader->graph->nodes) {
         if (node->type == PrincipledBsdfNode::get_node_type()) {
           PrincipledBsdfNode *principled = static_cast<PrincipledBsdfNode *>(node);
-          if (principled->input("Abbe Number")->link || principled->get_abbe_number() > 0.0f) {
+          if (principled->input("Dispersion Coefficient")->link ||
+              principled->get_abbe_number() > 0.0f)
+          {
+            use_dispersion = true;
+          }
+        }
+        else if (node->type == GlassBsdfNode::get_node_type()) {
+          GlassBsdfNode *glass = static_cast<GlassBsdfNode *>(node);
+          if (glass->input("Dispersion Coefficient")->link || glass->get_abbe_number() > 0.0f) {
             use_dispersion = true;
           }
         }
@@ -723,6 +733,9 @@ void ShaderManager::device_update_common(Device * /*device*/,
     kshader->caustic_intensity = shader->get_cast_caustics() ?
                                      max(shader->get_caustic_intensity(), 0.0f) :
                                      1.0f;
+    /* Nested dielectrics, from the material settings. */
+    kshader->nested_priority = max(shader->get_nested_priority(), 0);
+    use_nested_dielectrics |= kshader->nested_priority > 0;
     kshader->constant_emission[0] = shader->emission_estimate.x;
     kshader->constant_emission[1] = shader->emission_estimate.y;
     kshader->constant_emission[2] = shader->emission_estimate.z;
@@ -748,6 +761,7 @@ void ShaderManager::device_update_common(Device * /*device*/,
   KernelIntegrator *kintegrator = &dscene->data.integrator;
   /* TODO(sergey): De-duplicate with flags set in integrator.cpp. */
   kintegrator->transparent_shadows = has_transparent_shadow;
+  kintegrator->use_nested_dielectrics = use_nested_dielectrics;
 
   /* film */
   KernelFilm *kfilm = &dscene->data.film;

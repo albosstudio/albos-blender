@@ -63,6 +63,9 @@ ccl_device_inline void path_state_init_integrator(KernelGlobals kg,
   INTEGRATOR_STATE_WRITE(state, path, continuation_probability) = 1.0f;
   INTEGRATOR_STATE_WRITE(state, path, wavelength) = 0.0f;
   INTEGRATOR_STATE_WRITE(state, path, photon_flags) = 0;
+  if (kernel_data.integrator.use_nested_dielectrics) {
+    INTEGRATOR_STATE_ARRAY_WRITE(state, nested_stack, 0, object) = OBJECT_NONE;
+  }
   INTEGRATOR_STATE_WRITE(state, path, throughput) = throughput;
   INTEGRATOR_STATE_WRITE(state, path, optical_depth) = 0.0f;
 #if defined(__PATH_GUIDING__)

@@ -17,6 +17,8 @@
 #define THIN_FILM_THICKNESS_SCALE 2.0f
 /* Optical path difference (nm) around which the colors fade out. */
 #define THIN_FILM_COHERENCE_LENGTH 6600.0f
+/* Lower film IORs reflect as strongly as this one. Must match Cycles. */
+#define THIN_FILM_STRENGTH_MIN_IOR 1.33f
 /* Must match ALBOS_THIN_FILM_LUT_OPD_MAX and the row size (CM_TABLE + 1) of the lookup. */
 #define THIN_FILM_LUT_OPD_MAX 10800.0f
 #define THIN_FILM_LUT_SIZE 257.0f
@@ -46,9 +48,12 @@ float3 thin_film_tint(float thickness,
   }
 
   /* The film's own reflection: the film over a base of IOR film_ior^2 at zero thickness, both
-   * polarizations averaged. */
-  const float base_ior = square(film_ior);
-  const float cos_base = sqrt(max(1.0f - sin2_film / square(film_ior), 0.0f));
+   * polarizations averaged. Below THIN_FILM_STRENGTH_MIN_IOR it stays as strong as at that IOR;
+   * the bands still follow the real film IOR. */
+  const float strength_ior = max(film_ior, THIN_FILM_STRENGTH_MIN_IOR);
+  const float sin2_strength = (1.0f - square(cos_theta_i)) / square(strength_ior);
+  const float base_ior = square(strength_ior);
+  const float cos_base = sqrt(max(1.0f - sin2_strength / square(strength_ior), 0.0f));
   const float r_s = (cos_theta_i - base_ior * cos_base) / (cos_theta_i + base_ior * cos_base);
   const float r_p = (base_ior * cos_theta_i - cos_base) / (base_ior * cos_theta_i + cos_base);
   film_reflectance = 0.5f * (square(r_s) + square(r_p)) * coherence;

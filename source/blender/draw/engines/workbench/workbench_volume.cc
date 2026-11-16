@@ -8,6 +8,9 @@
 #include "workbench_private.hh"
 
 #include "BKE_volume.hh"
+#include "DEG_depsgraph_query.hh"
+#include "DNA_light_types.h"
+#include "DNA_object_types.h"
 #include "BKE_volume_render.hh"
 #include "BLI_math_geom.h"
 #include "BLI_rand.h"
@@ -67,8 +70,54 @@ void VolumePass::object_sync_volume(Manager &manager,
   sub_ps.bind_texture("depth_buffer", &resources.depth_tx);
   sub_ps.bind_texture("stencil_tx", &stencil_tx_);
   sub_ps.bind_texture("density_tx", grid->texture);
-  /* TODO: implement shadow texture, see manta_smoke_calc_transparency. */
-  sub_ps.bind_texture("shadow_tx", dummy_shadow_tx_);
+  /* Albos build: shade the volume from the scene's lights, like the old smoke viewport. Each
+   * light shines as a directional light towards the world origin (suns use their own direction).
+   * The transmittance is computed per voxel and cached until the lights move. */
+  gpu::Texture *shadow = nullptr;
+  if (scene_state.shading.type == OB_SOLID) {
+    const DRWContext *draw_ctx = DRW_context_get();
+    Vector<float4> lights;
+    if (draw_ctx && draw_ctx->depsgraph) {
+      DEGObjectIterSettings iter = {nullptr};
+      iter.depsgraph = draw_ctx->depsgraph;
+      iter.flags = DEG_ITER_OBJECT_FLAG_LINKED_DIRECTLY | DEG_ITER_OBJECT_FLAG_VISIBLE |
+                   DEG_ITER_OBJECT_FLAG_DUPLI;
+      const float4x4 tex_to_world = ob->object_to_world() * float4x4(grid->texture_to_object);
+      const float3x3 world_to_tex = math::invert(float3x3(tex_to_world));
+      DEG_OBJECT_ITER_BEGIN (&iter, lamp) {
+        if (lamp->type != OB_LAMP || lights.size() >= 4) {
+          continue;
+        }
+        const Light *la = id_cast<const Light *>(lamp->data);
+        float3 dir = (la->type == LA_SUN) ? math::normalize(lamp->object_to_world().z_axis()) :
+                                            lamp->object_to_world().location();
+        if (math::length(dir) < 1e-6f) {
+          dir = float3(0.0f, 0.0f, 1.0f);
+        }
+        /* Into voxel index space (texture space times resolution). */
+        float3 d = world_to_tex * math::normalize(dir);
+        d *= float3(grid->resolution[0], grid->resolution[1], grid->resolution[2]);
+        if (math::length(d) > 0.0f) {
+          lights.append(float4(math::normalize(d), 1.0f));
+        }
+      }
+      DEG_OBJECT_ITER_END;
+      if (!lights.is_empty()) {
+        /* Extinction over one voxel step. The shader scales it by the display density / 10, so
+         * at the Pyro smoke default (10) light falls off by e per 0.125 m of density-1 smoke. */
+        const float voxel_world = math::length(float3x3(tex_to_world) *
+                                               (float3(lights[0]) /
+                                                float3(grid->resolution[0], grid->resolution[1], grid->resolution[2])));
+        shadow = DRW_volume_grid_shadow_get(grid, lights, 8.0f * voxel_world);
+      }
+    }
+  }
+  if (shadow) {
+    sub_ps.bind_texture("shadow_tx", shadow);
+  }
+  else {
+    sub_ps.bind_texture("shadow_tx", dummy_shadow_tx_);
+  }
   sub_ps.push_constant("active_color", color);
   sub_ps.push_constant("density_fac", density_fac);
   sub_ps.push_constant("volume_object_to_texture", float4x4(grid->object_to_texture));

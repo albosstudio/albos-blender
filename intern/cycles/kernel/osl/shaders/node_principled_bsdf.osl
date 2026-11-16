@@ -35,7 +35,7 @@ shader node_principled_bsdf(string distribution = "multi_ggx",
                             int ThinWall = 0,
                             float ThinFilmThickness = 0.0,
                             float ThinFilmIOR = 1.33,
-                            float AbbeNumber = 0.0,
+                            float DispersionCoefficient = 0.0,
                             float TransmissionDepth = 0.0,
                             float ShadowOpacity = 1.0,
                             normal Normal = N,
@@ -45,7 +45,7 @@ shader node_principled_bsdf(string distribution = "multi_ggx",
 {
   float CLOSURE_WEIGHT_CUTOFF = 1e-5;
 
-  /* Abbe Number and Transmission Depth are only supported by SVM (the default shading
+  /* Dispersion Coefficient and Transmission Depth are only supported by SVM (the default shading
    * system). */
   string dist = distribution;
 

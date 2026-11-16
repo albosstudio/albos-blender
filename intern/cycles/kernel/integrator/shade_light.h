@@ -26,8 +26,9 @@ ccl_device_inline ShaderEvalResult integrate_light_forward(
 
   guiding_record_light_surface_segment(kg, state, &isect);
 
-  /* Photon caustics: lamp light reaching this path is already in the photons. */
-  if (photon_path_skips_lamps(kg, state)) {
+  /* Photon caustics: lamp light reaching this path is already in the photons, when this lamp
+   * sends photons. */
+  if (photon_path_skips_lamps(kg, state) && photon_lamp_emits(kg, isect.prim)) {
     return SHADER_EVAL_EMPTY;
   }
 

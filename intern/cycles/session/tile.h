@@ -11,6 +11,7 @@
 #include "util/image.h"
 #include "util/string.h"
 #include "util/unique_ptr.h"
+#include "util/vector.h"
 
 CCL_NAMESPACE_BEGIN
 
@@ -55,6 +56,21 @@ class TileManager {
   /* TODO(sergey): Consider using tile area instead of exact size to help dealing with extreme
    * cases of stretched renders. */
   void reset_scheduling(const BufferParams &params, const int2 tile_size);
+
+  /* Albos build: order in which tiles are rendered, see TileOrder. Takes effect on the next
+   * reset_scheduling(). */
+  enum TileOrder {
+    TILE_ORDER_SPIRAL = 0,
+    TILE_ORDER_HILBERT = 1,
+    TILE_ORDER_TOP_TO_BOTTOM = 2,
+    TILE_ORDER_BOTTOM_TO_TOP = 3,
+    TILE_ORDER_LEFT_TO_RIGHT = 4,
+    TILE_ORDER_RIGHT_TO_LEFT = 5,
+  };
+  void set_tile_order(const int order)
+  {
+    tile_order_ = order;
+  }
 
   /* Update for the known buffer passes and scene parameters.
    * Will store all parameters needed for buffers access outside of the scene graph. */
@@ -134,6 +150,11 @@ class TileManager {
   string tile_file_unique_part_;
 
   int2 tile_size_ = make_int2(0, 0);
+
+  /* Albos build: tile order, and for each position in that order the row-major tile index. */
+  int tile_order_ = TILE_ORDER_SPIRAL;
+  vector<int> tile_sequence_;
+  void compute_tile_sequence();
 
   /* Number of extra pixels around the actual tile to render. */
   int overscan_ = 0;

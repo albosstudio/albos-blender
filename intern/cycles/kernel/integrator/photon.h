@@ -68,6 +68,13 @@ ccl_device_inline bool photon_light_type_emits(KernelGlobals kg, const int type)
          (type == LIGHT_BACKGROUND && kernel_data.integrator.photon_world);
 }
 
+/* The light of a light sample is in the photons: a lamp that sends photons (Photon Lights),
+ * or the world with its Caustic Photons option on. */
+ccl_device_inline bool photon_lamp_emits(KernelGlobals kg, const int lamp)
+{
+  return lamp >= 0 && kernel_data_fetch(lights, lamp).use_caustic_photons != 0;
+}
+
 /* True when light from lamps reaching this path is already in the photons. For direct light at
  * a caustic-casting surface, pending_bounces is 1: that surface's bounce is not counted yet. */
 ccl_device_inline bool photon_path_skips_lamps(KernelGlobals kg,

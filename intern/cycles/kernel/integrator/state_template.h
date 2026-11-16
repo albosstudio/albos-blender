@@ -120,6 +120,16 @@ KERNEL_STRUCT_END_ARRAY(volume_stack,
                         KERNEL_STRUCT_VOLUME_STACK_SIZE,
                         KERNEL_STRUCT_VOLUME_STACK_SIZE)
 
+/****************************** Nested Dielectrics *****************************/
+
+/* Albos build: the nested dielectric objects the path is inside (nested_dielectric.h). */
+KERNEL_STRUCT_BEGIN(nested_stack)
+KERNEL_STRUCT_ARRAY_MEMBER(nested_stack, int, object, KERNEL_FEATURE_PATH_TRACING)
+KERNEL_STRUCT_ARRAY_MEMBER(nested_stack, uint8_t, priority, KERNEL_FEATURE_PATH_TRACING)
+KERNEL_STRUCT_ARRAY_MEMBER(nested_stack, float, ior, KERNEL_FEATURE_PATH_TRACING)
+KERNEL_STRUCT_ARRAY_MEMBER(nested_stack, packed_float3, absorption, KERNEL_FEATURE_PATH_TRACING)
+KERNEL_STRUCT_END_ARRAY(nested_stack, NESTED_STACK_SIZE, NESTED_STACK_SIZE)
+
 /************************************ Path Guiding *****************************/
 KERNEL_STRUCT_BEGIN(guiding)
 #if defined(__PATH_GUIDING__)

@@ -2423,6 +2423,8 @@ NODE_DEFINE(GlassBsdfNode)
       distribution, "Distribution", distribution_enum, CLOSURE_BSDF_MICROFACET_GGX_GLASS_ID);
   SOCKET_IN_FLOAT(roughness, "Roughness", 0.0f);
   SOCKET_IN_FLOAT(IOR, "IOR", 1.5f);
+  /* Albos build: dispersion as an Abbe number, 0 = off. */
+  SOCKET_IN_FLOAT(abbe_number, "Dispersion Coefficient", 0.0f);
 
   SOCKET_IN_FLOAT(thin_film_thickness, "Thin Film Thickness", 0.0f);
   SOCKET_IN_FLOAT(thin_film_ior, "Thin Film IOR", 1.33f);
@@ -2447,6 +2449,7 @@ void GlassBsdfNode::compile(SVMCompiler &compiler)
                         .ior = compiler.input_float("IOR"),
                         .thin_film_thickness = compiler.input_float("Thin Film Thickness"),
                         .thin_film_ior = compiler.input_float("Thin Film IOR"),
+                        .abbe_number = compiler.input_float("Dispersion Coefficient"),
                         .normal_offset = compiler.input_link("Normal"),
                     });
 }
@@ -2668,7 +2671,7 @@ NODE_DEFINE(PrincipledBsdfNode)
   SOCKET_IN_NORMAL(tangent, "Tangent", zero_float3(), SocketType::LINK_TANGENT);
 
   SOCKET_IN_FLOAT(transmission_weight, "Transmission Weight", 0.0f);
-  SOCKET_IN_FLOAT(abbe_number, "Abbe Number", 0.0f);
+  SOCKET_IN_FLOAT(abbe_number, "Dispersion Coefficient", 0.0f);
   SOCKET_IN_FLOAT(transmission_depth, "Transmission Depth", 0.0f);
 
   SOCKET_IN_FLOAT(sheen_weight, "Sheen Weight", 0.0f);
@@ -2748,7 +2751,7 @@ void PrincipledBsdfNode::simplify_settings(Scene * /* scene */)
   }
 
   if (!has_nonzero_weight("Transmission Weight")) {
-    disconnect_unused_input("Abbe Number");
+    disconnect_unused_input("Dispersion Coefficient");
     disconnect_unused_input("Transmission Depth");
   }
 }
@@ -2889,7 +2892,7 @@ void PrincipledBsdfNode::compile(SVMCompiler &compiler)
           .thin_film_thickness = compiler.input_float("Thin Film Thickness"),
           .thin_film_ior = compiler.input_float("Thin Film IOR"),
           /* Transmission (Albos build). */
-          .abbe_number = compiler.input_float("Abbe Number"),
+          .abbe_number = compiler.input_float("Dispersion Coefficient"),
           .transmission_depth = compiler.input_float("Transmission Depth"),
           /* Advanced. */
           .thin_wall = compiler.input_int("Thin Wall"),

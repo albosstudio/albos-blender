@@ -37,6 +37,8 @@ class Light : public Geometry {
   NODE_SOCKET_API(bool, cast_shadow)
   NODE_SOCKET_API(bool, use_mis)
   NODE_SOCKET_API(bool, use_caustics)
+  /* Albos build: sends out caustic photons when Photon Lights is Chosen Lights. */
+  NODE_SOCKET_API(bool, cast_caustic_photons)
 
   NODE_SOCKET_API(bool, is_enabled)
 

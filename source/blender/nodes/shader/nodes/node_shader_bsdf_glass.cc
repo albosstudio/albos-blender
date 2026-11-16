@@ -30,6 +30,15 @@ static void node_declare(NodeDeclarationBuilder &b)
       .max(1.0f)
       .subtype(PROP_FACTOR);
   b.add_input<decl::Float>("IOR"_ustr).default_value(1.5f).min(0.0f).max(1000.0f);
+  /* Albos build: dispersion, as on the Principled BSDF (Cycles only). */
+  b.add_input<decl::Float>("Dispersion Coefficient"_ustr)
+      .default_value(0.0f)
+      .min(0.0f)
+      .max(200.0f)
+      .description(
+          "How much the glass splits light into rainbow colors, as an Abbe number. Lower values split "
+          "more: dense flint glass about 30, flint glass 36, diamond 55, water 56, crown glass "
+          "59. 0 turns dispersion off, which renders fastest");
   b.add_input<decl::Vector>("Normal"_ustr).hide_value();
   b.add_input<decl::Float>("Weight"_ustr).available(is_gpu_internal);
 
@@ -63,14 +72,14 @@ static int node_shader_gpu_bsdf_glass(GPUMaterial *mat,
                                       GPUNodeStack *in,
                                       GPUNodeStack *out)
 {
-  if (!in[3].link) {
-    GPU_link(mat, "world_normals_get", &in[3].link);
+  if (!in[4].link) {
+    GPU_link(mat, "world_normals_get", &in[4].link);
   }
 
   GPU_material_flag_set(mat, GPU_MATFLAG_GLOSSY | GPU_MATFLAG_REFRACT);
 
-  /* Albos build: a thin film (input 5) colors both. */
-  if (in[0].might_be_tinted() || in[5].socket_not_zero()) {
+  /* Albos build: a thin film (input 6) colors both. */
+  if (in[0].might_be_tinted() || in[6].socket_not_zero()) {
     GPU_material_flag_set(
         mat, GPU_MATFLAG_REFLECTION_MAYBE_COLORED | GPU_MATFLAG_REFRACTION_MAYBE_COLORED);
   }

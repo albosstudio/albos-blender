@@ -7,6 +7,7 @@
 #  include "BKE_volume_grid_file_cache.hh"
 #  include "BKE_volume_openvdb.hh"
 
+#  include "BLI_fileops.h"
 #  include "BLI_map.hh"
 #  include "BLI_memory_cache.hh"
 #  include "BLI_memory_counter.hh"
@@ -46,6 +47,11 @@ struct FileCache {
    * Caches for grids in the same order they are stored in the file.
    */
   Vector<GridCache> grids;
+  /**
+   * Albos build: modification time and size of the file when it was read. A file rewritten
+   * under the same name (a re-baked simulation) is read again instead of showing old data.
+   */
+  int64_t stamp = 0;
 
   GridCache *grid_cache_by_name(const StringRef name)
   {
@@ -118,13 +124,32 @@ static FileCache create_file_cache(const StringRef file_path)
   return file_cache;
 }
 
+/** Albos build: changes whenever the file is rewritten. */
+static int64_t file_stamp(const StringRef file_path)
+{
+  BLI_stat_t st;
+  if (BLI_stat(std::string(file_path).c_str(), &st) != 0) {
+    return -1;
+  }
+  return int64_t(st.st_mtime) * 1000003 + int64_t(st.st_size);
+}
+
 static FileCache &get_file_cache(const StringRef file_path)
 {
   GlobalCache &global_cache = get_global_cache();
   /* Assumes that the cache is locked already. */
   BLI_assert(!global_cache.mutex.try_lock());
-  return global_cache.file_map.lookup_or_add_cb_as(file_path,
-                                                   [&]() { return create_file_cache(file_path); });
+  const int64_t stamp = file_stamp(file_path);
+  if (const FileCache *existing = global_cache.file_map.lookup_ptr_as(file_path)) {
+    if (existing->stamp != stamp) {
+      global_cache.file_map.remove_as(file_path);
+    }
+  }
+  return global_cache.file_map.lookup_or_add_cb_as(file_path, [&]() {
+    FileCache file_cache = create_file_cache(file_path);
+    file_cache.stamp = stamp;
+    return file_cache;
+  });
 }
 
 /**
@@ -135,10 +160,11 @@ class GridReadKey : public GenericKey {
   std::string file_path;
   std::string grid_name;
   int simplify_level;
+  int64_t stamp = 0;
 
   uint64_t hash() const override
   {
-    return get_default_hash(this->file_path, this->grid_name, this->simplify_level);
+    return get_default_hash(this->file_path, this->grid_name, this->simplify_level, this->stamp);
   }
 
   bool equal_to(const GenericKey &other) const override
@@ -147,7 +173,7 @@ class GridReadKey : public GenericKey {
       const GridReadKey &a = *this;
       const GridReadKey &b = *other_typed;
       return a.file_path == b.file_path && a.grid_name == b.grid_name &&
-             a.simplify_level == b.simplify_level;
+             a.simplify_level == b.simplify_level && a.stamp == b.stamp;
     }
     return false;
   }
@@ -201,12 +227,14 @@ static openvdb::GridBase::Ptr load_single_grid_from_disk(const StringRef file_pa
  */
 static LazyLoadedGrid load_single_grid_from_disk_cached(const StringRef file_path,
                                                         const StringRef grid_name,
-                                                        const int simplify_level)
+                                                        const int simplify_level,
+                                                        const int64_t stamp)
 {
   GridReadKey key;
   key.file_path = file_path;
   key.grid_name = grid_name;
   key.simplify_level = simplify_level;
+  key.stamp = stamp;
 
   std::shared_ptr<const GridReadValue> value = memory_cache::get<GridReadValue>(key, [&key]() {
     openvdb::GridBase::Ptr grid;
@@ -243,7 +271,8 @@ static LazyLoadedGrid load_single_grid_from_disk_cached(const StringRef file_pat
  */
 static GVolumeGrid get_cached_grid(const StringRef file_path,
                                    GridCache &grid_cache,
-                                   const int simplify_level)
+                                   const int simplify_level,
+                                   const int64_t stamp)
 {
   if (GVolumeGrid *grid = grid_cache.grid_by_simplify_level.lookup_ptr(simplify_level)) {
     return *grid;
@@ -251,8 +280,9 @@ static GVolumeGrid get_cached_grid(const StringRef file_path,
   /* A callback that actually loads the full grid including the tree when it's accessed. */
   auto load_grid_fn = [file_path = std::string(file_path),
                        grid_name = std::string(grid_cache.meta_data_grid->getName()),
-                       simplify_level]() -> LazyLoadedGrid {
-    return load_single_grid_from_disk_cached(file_path, grid_name, simplify_level);
+                       simplify_level,
+                       stamp]() -> LazyLoadedGrid {
+    return load_single_grid_from_disk_cached(file_path, grid_name, simplify_level, stamp);
   };
   /* This allows the returned grid to already contain meta-data and transforms, even if the tree is
    * not loaded yet. */
@@ -277,7 +307,7 @@ GVolumeGrid get_grid_from_file(const StringRef file_path,
   std::lock_guard lock{global_cache.mutex};
   FileCache &file_cache = get_file_cache(file_path);
   if (GridCache *grid_cache = file_cache.grid_cache_by_name(grid_name)) {
-    return get_cached_grid(file_path, *grid_cache, simplify_level);
+    return get_cached_grid(file_path, *grid_cache, simplify_level, file_cache.stamp);
   }
   return {};
 }
@@ -295,7 +325,7 @@ GridsFromFile get_all_grids_from_file(const StringRef file_path, const int simpl
   }
   result.file_meta_data = std::make_shared<openvdb::MetaMap>(file_cache.meta_data);
   for (GridCache &grid_cache : file_cache.grids) {
-    result.grids.append(get_cached_grid(file_path, grid_cache, simplify_level));
+    result.grids.append(get_cached_grid(file_path, grid_cache, simplify_level, file_cache.stamp));
   }
   return result;
 }

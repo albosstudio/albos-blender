@@ -60,6 +60,8 @@ class SessionParams {
 
   bool use_auto_tile;
   int tile_size;
+  /* Albos build: TileManager::TileOrder. */
+  int tile_order;
 
   bool use_resolution_divider;
 
@@ -85,6 +87,7 @@ class SessionParams {
 
     use_auto_tile = true;
     tile_size = 2048;
+    tile_order = 0;
 
     use_resolution_divider = true;
 
@@ -99,6 +102,7 @@ class SessionParams {
              background == params.background && pixel_size == params.pixel_size &&
              threads == params.threads && use_profiling == params.use_profiling &&
              use_auto_tile == params.use_auto_tile && tile_size == params.tile_size &&
+             tile_order == params.tile_order &&
              use_resolution_divider == params.use_resolution_divider &&
              shadingsystem == params.shadingsystem);
   }

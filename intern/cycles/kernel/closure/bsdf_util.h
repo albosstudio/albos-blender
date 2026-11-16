@@ -469,6 +469,7 @@ ccl_device_inline Spectrum closure_layering_weight(const Spectrum layer_albedo,
  * does: the tint is applied to whichever is stronger, the material's reflection or the film's
  * (computed with the Fresnel equations for a film over an index-matched base). A higher film
  * IOR reflects more, so it gives stronger colors: about 15% at 1.5, 36% at 2.0, 50% at 2.4.
+ * Lower IORs than 1.33 keep its strength (about 8%), so the film never disappears.
  * The light the film reflects is taken from the light that goes through, so glass shows the
  * complementary colors in transmission.
  *
@@ -484,6 +485,8 @@ ccl_device_inline Spectrum closure_layering_weight(const Spectrum layer_albedo,
 /* Optical path difference (nm) around which the colors fade out: almost untouched below
  * 500 nm thickness, faint at 1000 nm, gone by 2000 nm (at film IOR 1.5). */
 #define THIN_FILM_COHERENCE_LENGTH 6600.0f
+/* Lower film IORs reflect as strongly as this one (see thin_film_tint). */
+#define THIN_FILM_STRENGTH_MIN_IOR 1.33f
 
 /* The spectrum is sampled at 64 evenly spaced wavenumbers (1 / wavelength) from 1/730 to
  * 1/380 nm^-1, so the interference phase grows by the same step every sample and can be
@@ -602,10 +605,14 @@ ccl_device Spectrum thin_film_tint(KernelGlobals kg,
 
   if (r_film_reflectance) {
     /* The film's own reflection, for dielectrics: the film over a base of IOR film_ior^2 at
-     * zero thickness, both polarizations averaged. */
-    const float base_ior = sqr(film_ior);
-    const float cos_air = safe_sqrtf(1.0f - sqr(film_ior) * sin2_film);
-    const float cos_base = safe_sqrtf(1.0f - sin2_film / sqr(film_ior));
+     * zero thickness, both polarizations averaged. Below THIN_FILM_STRENGTH_MIN_IOR it stays as
+     * strong as at that IOR (like OctaneRender, where low film IORs don't fade the colors); the
+     * bands still follow the real film IOR. */
+    const float strength_ior = fmaxf(film_ior, THIN_FILM_STRENGTH_MIN_IOR);
+    const float sin2_strength = sqr(ambient_ior / strength_ior) * (1.0f - sqr(cos_theta_i));
+    const float base_ior = sqr(strength_ior);
+    const float cos_air = safe_sqrtf(1.0f - sqr(strength_ior) * sin2_strength);
+    const float cos_base = safe_sqrtf(1.0f - sin2_strength / sqr(strength_ior));
     const float r_s = (cos_air - base_ior * cos_base) / (cos_air + base_ior * cos_base);
     const float r_p = (base_ior * cos_air - cos_base) / (base_ior * cos_air + cos_base);
     *r_film_reflectance = 0.5f * (sqr(r_s) + sqr(r_p)) * coherence;

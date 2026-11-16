@@ -300,11 +300,7 @@ Object *BlenderSync::sync_object(blender::ViewLayer &b_view_layer,
   }
   object->set_ao_distance(ao_distance);
 
-  const bool is_caustics_caster = get_boolean(cobject, "is_caustics_caster");
-  object->set_is_caustics_caster(is_caustics_caster);
-
-  const bool is_caustics_receiver = get_boolean(cobject, "is_caustics_receiver");
-  object->set_is_caustics_receiver(is_caustics_receiver);
+  /* Albos build: Shadow Caustics (MNEE) removed, photon caustics only. */
 
   object->set_is_bake_target(b_ob_info.real_object == b_bake_target);
 

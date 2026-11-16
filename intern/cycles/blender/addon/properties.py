@@ -664,13 +664,28 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         "caustics in far fewer samples",
         default=False,
     )
-    caustic_photons: IntProperty(
-        name="Photons",
-        description="Photons sent out from the lights every sample. More gives smoother caustics "
-        "in fewer samples, but each sample takes longer",
-        min=1000, max=8388608,
-        soft_min=10000, soft_max=4000000,
-        default=1000000,
+    photon_multiplier: FloatProperty(
+        name="Photon Multiplier",
+        description="Photons sent out every sample, relative to the number of pixels in the "
+        "image (1 = one photon per pixel, every sample). So the more samples, the more photons "
+        "in all. Higher gives less noise in the caustics but takes longer. Values above 1 can be "
+        "typed in, up to 16",
+        min=0.0, max=16.0,
+        soft_min=0.0, soft_max=1.0,
+        default=0.15,
+        subtype='FACTOR',
+    )
+    photon_lights: EnumProperty(
+        name="Caustic Lights",
+        description="Which lights send out caustic photons",
+        items=(
+            ('ALL', "All", "Every light sends out caustic photons"),
+            ('CHOSEN', "Individual",
+             "Only lights with Cast Caustics on (in the light's settings) send out caustic "
+             "photons, so all the photons go where the caustics are. The other lights still "
+             "light the scene as usual"),
+        ),
+        default='ALL',
     )
     caustic_blur_radius: FloatProperty(
         name="Blur Radius",
@@ -1129,6 +1144,20 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         min=8,
         max=8192,
     )
+    # Albos build. Values match TileManager::TileOrder.
+    tile_order: EnumProperty(
+        name="Tile Order",
+        description="Order in which tiles are rendered, when the image is larger than the tile size",
+        items=(
+            ('SPIRAL', "Spiral", "From the centre outwards", 0),
+            ('HILBERT', "Hilbert Spiral", "Along a Hilbert curve, keeping neighbouring tiles together", 1),
+            ('TOP_TO_BOTTOM', "Top to Bottom", "Row by row, starting at the top", 2),
+            ('BOTTOM_TO_TOP', "Bottom to Top", "Row by row, starting at the bottom", 3),
+            ('LEFT_TO_RIGHT', "Left to Right", "Column by column, starting on the left", 4),
+            ('RIGHT_TO_LEFT', "Right to Left", "Column by column, starting on the right", 5),
+        ),
+        default='SPIRAL',
+    )
 
     # Various fine-tuning debug flags
 
@@ -1336,6 +1365,15 @@ class CyclesMaterialSettings(bpy.types.PropertyGroup):
         "settings (Light Paths > Caustics)",
         default=False,
     )
+    nested_priority: IntProperty(
+        name="Nested Priority",
+        description="For glass and liquids that overlap, like the liquid in a bottle modeled "
+        "slightly into the glass. Where they overlap, the material with the higher priority "
+        "wins and the other one's surface is ignored. Where they meet, light bends by the ratio "
+        "of their IORs, as it does in reality. 0 turns this off for the material",
+        default=0,
+        min=0, max=100,
+    )
     caustic_intensity: FloatProperty(
         name="Caustic Intensity",
         description="Brightness of the photon caustics this material makes. 1.0 is physically "
@@ -1378,10 +1416,11 @@ class CyclesLightSettings(bpy.types.PropertyGroup):
         "note that this will make the light invisible",
         default=False,
     )
-    is_caustics_light: BoolProperty(
-        name="Shadow Caustics",
-        description="Generate approximate caustics in shadows of refractive surfaces. "
-        "Lights, caster and receiver objects must have shadow caustics options set to enable this",
+    # Albos build: photon caustics.
+    cast_caustics: BoolProperty(
+        name="Cast Caustics",
+        description="This light sends out caustic photons, when Caustic Lights is set to "
+        "Individual in the render settings (Light Paths > Caustics > Photon Caustics)",
         default=False,
     )
 
@@ -1410,12 +1449,6 @@ class CyclesWorldSettings(bpy.types.PropertyGroup):
         default=True,
     )
 
-    is_caustics_light: BoolProperty(
-        name="Shadow Caustics",
-        description="Generate approximate caustics in shadows of refractive surfaces. "
-        "Lights, caster and receiver objects must have shadow caustics options set to enable this",
-        default=False,
-    )
     sampling_method: EnumProperty(
         name="Sampling Method",
         description="How to sample the background light",
@@ -1610,21 +1643,6 @@ class CyclesObjectSettings(bpy.types.PropertyGroup):
         min=0.0,
         default=0.0,
         subtype='DISTANCE',
-    )
-
-    is_caustics_caster: BoolProperty(
-        name="Cast Shadow Caustics",
-        description="With refractive materials, generate approximate caustics in shadows of this object. "
-        "Up to 10 bounces inside this object are taken into account. Lights, caster and receiver objects "
-        "must have shadow caustics options set to enable this",
-        default=False,
-    )
-
-    is_caustics_receiver: BoolProperty(
-        name="Receive Shadow Caustics",
-        description="Receive approximate caustics from refractive materials in shadows on this object. "
-        "Lights, caster and receiver objects must have shadow caustics options set to enable this",
-        default=False,
     )
 
     @classmethod

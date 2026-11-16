@@ -17,6 +17,7 @@
 #include "kernel/geom/triangle.h"
 
 #include "kernel/integrator/guiding.h"
+#include "kernel/integrator/nested_dielectric.h"
 #include "kernel/integrator/photon.h"
 #include "kernel/integrator/shadow_linking.h"
 #include "kernel/integrator/subsurface.h"
@@ -369,7 +370,9 @@ ccl_device
 
   /* Photon caustics: lamp light reaching this point is already in the photons. */
   if (photon_path_skips_lamps(kg, state, 1) &&
-      (photon_light_type_emits(kg, ls.type) ||
+      ((ls.type == LIGHT_BACKGROUND ? kernel_data.integrator.photon_world != 0 :
+                                      (photon_light_type_emits(kg, ls.type) &&
+                                       photon_lamp_emits(kg, ls.prim))) ||
        (ls.type == LIGHT_TRIANGLE &&
         photon_mesh_light_emits(
             kg, ls.object, kernel_data_fetch(shaders, ls.shader & SHADER_MASK).flags))))
@@ -688,6 +691,39 @@ ccl_device_forceinline bool integrate_surface_terminate(IntegratorState state,
   return false;
 }
 
+/* Albos build: nested dielectrics. A surface inside an object with a higher Nested Priority
+ * isn't there: the path goes straight on, like through a transparent surface, only noting that
+ * it entered or left the surface's object. */
+template<uint node_feature_mask>
+ccl_device_forceinline int integrate_surface_nested_skip(KernelGlobals kg,
+                                                         IntegratorState state,
+                                                         ccl_private ShaderData *sd,
+                                                         const int priority,
+                                                         ccl_global float *ccl_restrict
+                                                             render_buffer,
+                                                         const PathRayVisibility path_visibility,
+                                                         const uint32_t path_flag)
+{
+  if (integrate_surface_terminate(state, path_flag)) {
+    return LABEL_NONE;
+  }
+  /* The object's IOR and absorption (entering), and its surface tint, which light still takes
+   * on going through: a liquid colored by its Base Color keeps its color. */
+  surface_shader_eval<node_feature_mask>(kg, state, sd, render_buffer, path_visibility, path_flag);
+  if (sd->flag & SD_CACHE_MISS) {
+    return LABEL_CACHE_MISS;
+  }
+  INTEGRATOR_STATE_WRITE(state, path, throughput) *= sd->nested_tint;
+  nested_enter_exit(kg, state, sd, priority);
+
+  INTEGRATOR_STATE_WRITE(state, ray, tmin) = intersection_t_offset(sd->ray_length);
+  path_state_next(kg, state, LABEL_TRANSMIT | LABEL_TRANSPARENT, sd->flag);
+#ifdef __VOLUME__
+  volume_stack_enter_exit<false>(kg, state, sd);
+#endif
+  return LABEL_TRANSMIT | LABEL_TRANSPARENT;
+}
+
 #if defined(__AO__)
 ccl_device_forceinline void integrate_surface_ao(KernelGlobals kg,
                                                  IntegratorState state,
@@ -796,6 +832,27 @@ ccl_device int integrate_surface(KernelGlobals kg,
 
   const PathRayVisibility path_visibility = INTEGRATOR_STATE(state, path, visibility);
   const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
+
+  /* Albos build: nested dielectrics. Absorption inside the object around the path on the way
+   * here (since the ray's start, or the surface it last went straight through). */
+  if (kernel_data.integrator.use_nested_dielectrics) {
+    INTEGRATOR_STATE_WRITE(state, path, throughput) *= nested_transmittance(
+        kg, state, sd.ray_length - INTEGRATOR_STATE(state, ray, tmin));
+  }
+
+  /* Skip the surface where a higher priority object overlaps it, or bend light by the IORs on
+   * both sides. */
+  const int nest_priority = (sd.flag & SD_HAS_ONLY_VOLUME) || (path_flag & PATH_RAY_SUBSURFACE) ?
+                                0 :
+                                nested_priority(kg, &sd);
+  if (nest_priority > 0) {
+    float ior_outside;
+    if (nested_surface_is_skipped(kg, state, &sd, nest_priority, &ior_outside)) {
+      return integrate_surface_nested_skip<node_feature_mask>(
+          kg, state, &sd, nest_priority, render_buffer, path_visibility, path_flag);
+    }
+    sd.nested_ior_outside = ior_outside;
+  }
 
   /* Skip most work for volume bounding surface. */
 #ifdef __VOLUME__
@@ -973,6 +1030,13 @@ ccl_device int integrate_surface(KernelGlobals kg,
 
     PROFILING_EVENT(PROFILING_SHADE_SURFACE_INDIRECT_LIGHT);
     continue_path_label = integrate_surface_volume_only_bounce(state, &sd);
+  }
+
+  /* Albos build: refracted into or out of a nested dielectric. */
+  if (nest_priority > 0 && (continue_path_label & LABEL_TRANSMIT) &&
+      !(continue_path_label & LABEL_TRANSPARENT))
+  {
+    nested_enter_exit(kg, state, &sd, nest_priority);
   }
 
   if (continue_path_label & LABEL_TRANSMIT) {

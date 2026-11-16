@@ -383,7 +383,8 @@ void BlenderSync::sync_integrator(blender::ViewLayer &b_view_layer,
 
   /* Albos build: photon caustics. */
   integrator->set_use_photon_caustics(get_boolean(cscene, "use_photon_caustics"));
-  integrator->set_photon_count(get_int(cscene, "caustic_photons"));
+  integrator->set_photon_multiplier(get_float(cscene, "photon_multiplier"));
+  integrator->set_photon_chosen_lights(get_enum(cscene, "photon_lights") == 1);
   integrator->set_photon_radius(get_float(cscene, "caustic_blur_radius"));
   integrator->set_photon_depth(get_int(cscene, "caustic_photon_depth"));
   integrator->set_filter_glossy(get_float(cscene, "blur_glossy"));
@@ -1139,6 +1140,7 @@ SessionParams BlenderSync::get_session_params(blender::RenderEngine &b_engine,
   if (background) {
     params.use_auto_tile = true;
     params.tile_size = max(get_int(cscene, "tile_size"), 8);
+    params.tile_order = get_enum(cscene, "tile_order", 6, 0);
   }
   else {
     params.use_auto_tile = false;

@@ -425,14 +425,22 @@ void PathTraceWorkGPU::trace_photons(const int num_photons, const int pass)
     queue_->enqueue(DEVICE_KERNEL_PHOTON_RESET, num_grid_entries, args);
   }
 
-  int work_size = min(num_photons, max_num_paths_);
+  /* One photon per thread, in launches of at most max_num_paths_ photons: short launches, so a
+   * large photon cache doesn't keep the GPU busy long enough for the display driver to reset. */
   int photons = num_photons;
   int photon_pass = pass;
   device_ptr d_path_index = 0;
   device_ptr d_render_buffer = buffers_->buffer.device_pointer;
-  const DeviceKernelArguments args(
-      &d_path_index, &d_render_buffer, &work_size, &photons, &photon_pass);
-  queue_->enqueue(DEVICE_KERNEL_PHOTON_TRACE, work_size, args);
+  for (int start = 0; start < num_photons; start += max_num_paths_) {
+    if (is_cancel_requested()) {
+      break;
+    }
+    int work_size = min(num_photons - start, max_num_paths_);
+    int photon_start = start;
+    const DeviceKernelArguments args(
+        &d_path_index, &d_render_buffer, &work_size, &photons, &photon_pass, &photon_start);
+    queue_->enqueue(DEVICE_KERNEL_PHOTON_TRACE, work_size, args);
+  }
 }
 
 DeviceKernel PathTraceWorkGPU::get_most_queued_kernel() const

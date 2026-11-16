@@ -9,6 +9,7 @@ shader node_glass_bsdf(color Color = 0.8,
                        string distribution = "ggx",
                        float Roughness = 0.2,
                        float IOR = 1.45,
+                       float DispersionCoefficient = 0.0, /* Albos build: SVM only. */
                        float ThinFilmThickness = 0.0,
                        float ThinFilmIOR = 1.33,
                        normal Normal = N,

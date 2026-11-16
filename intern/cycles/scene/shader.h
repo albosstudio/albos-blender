@@ -84,6 +84,8 @@ class Shader : public Node {
   /* Albos build: photon caustics, from the material settings (Caustics panel). */
   NODE_SOCKET_API(bool, cast_caustics)
   NODE_SOCKET_API(float, caustic_intensity)
+  /* Albos build: nested dielectrics, 0 for none. */
+  NODE_SOCKET_API(int, nested_priority)
   NODE_SOCKET_API(VolumeSampling, volume_sampling_method)
   NODE_SOCKET_API(int, volume_interpolation_method)
   NODE_SOCKET_API(float, volume_step_rate)

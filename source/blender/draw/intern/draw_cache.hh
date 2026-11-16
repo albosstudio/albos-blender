@@ -140,10 +140,26 @@ struct DRWVolumeGrid {
   /* Transform from bounds to texture space. */
   float4x4 object_to_bounds;
   float4x4 bounds_to_texture;
+
+  /* Albos build: viewport volume lighting. A CPU copy of a one-channel grid, and the light
+   * transmittance texture computed from it (cached until the lights change). */
+  float *densities;
+  int resolution[3];
+  gpu::Texture *shadow_texture;
+  float shadow_key[17];
 };
 
 DRWVolumeGrid *DRW_volume_batch_cache_get_grid(Volume *volume,
                                                const bke::VolumeGridData *volume_grid);
+/**
+ * Albos build: light transmittance per voxel for Workbench volume shading, like the old smoke
+ * viewport. Each light is (direction towards the light in voxel index space, weight).
+ * \param extinction: extinction per unit of density over one voxel step.
+ * Returns null when the grid has no CPU densities (vector grids) or there are no lights.
+ */
+gpu::Texture *DRW_volume_grid_shadow_get(DRWVolumeGrid *grid,
+                                         Span<float4> lights,
+                                         float extinction);
 gpu::Batch *DRW_cache_volume_face_wireframe_get(Object *ob);
 gpu::Batch *DRW_cache_volume_selection_surface_get(Object *ob);
 

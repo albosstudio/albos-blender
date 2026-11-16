@@ -246,7 +246,9 @@ KERNEL_STRUCT_MEMBER(integrator, int, photon_per_sample)
 KERNEL_STRUCT_MEMBER(integrator, int, photon_samples_per_pass)
 KERNEL_STRUCT_MEMBER(integrator, int, photon_max_bounce)
 KERNEL_STRUCT_MEMBER(integrator, int, photon_world)
-KERNEL_STRUCT_MEMBER(integrator, int, photon_pad1)
+/* Albos build: some material has a Nested Priority above 0. */
+KERNEL_STRUCT_MEMBER(integrator, int, use_nested_dielectrics)
+/* Albos build: Caustics Mode Cached: one pass of photons serves the whole render. */
 KERNEL_STRUCT_MEMBER(integrator, int, photon_pad2)
 KERNEL_STRUCT_MEMBER(integrator, int, pad1)
 

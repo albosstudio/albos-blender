@@ -127,7 +127,18 @@ principled_bsdf_emission(KernelGlobals kg,
   /* Transmission Depth: light inside the object takes on the base color after travelling this
    * distance (Beer-Lambert absorption). Applied where the light leaves through the far side,
    * where the ray length is the distance travelled inside. */
-  if ((sd->flag & SD_BACKFACING) && (ray_visibility & PATH_RAY_VISIBILITY_TRANSMIT)) {
+  /* Nested dielectrics apply it along the way instead (nested_dielectric.h). */
+  const bool nested = kernel_data.integrator.use_nested_dielectrics &&
+                      kernel_data_fetch(shaders, (sd->shader & SHADER_MASK)).nested_priority > 0;
+  if (nested) {
+    const float transmission_depth = fmaxf(stack_load(stack, data.transmission_depth), 0.0f);
+    if (transmission_depth > 0.0f && !stack_load(stack, data.thin_wall)) {
+      const float3 base_color = clamp(stack_load(stack, data.base_color), zero_float3(), one_float3());
+      sd->nested_absorption = rgb_to_spectrum(-log(max(base_color, make_float3(1e-4f))) /
+                                              transmission_depth);
+    }
+  }
+  if (!nested && (sd->flag & SD_BACKFACING) && (ray_visibility & PATH_RAY_VISIBILITY_TRANSMIT)) {
     const float transmission_depth = fmaxf(stack_load(stack, data.transmission_depth), 0.0f);
     if (transmission_depth > 0.0f && !stack_load(stack, data.thin_wall) &&
         saturatef(stack_load(stack, data.transmission_weight)) > CLOSURE_WEIGHT_CUTOFF)
@@ -317,7 +328,10 @@ ccl_device
       const Spectrum base_color = rgb_to_spectrum(
           max(stack_load(stack, data.base_color), zero_float3()));
       const Spectrum clamped_base_color = min(base_color, one_spectrum());
-      const float ior = fmaxf(stack_load(stack, data.ior), 1e-5f);
+      /* Nested dielectrics: relative to the IOR on the other side (1.0 without nesting). */
+      const float ior_absolute = fmaxf(stack_load(stack, data.ior), 1e-5f);
+      sd->nested_ior_self = ior_absolute;
+      const float ior = ior_absolute / sd->nested_ior_outside;
       const float roughness = saturatef(stack_load(stack, data.roughness));
       const float3 valid_reflection_N = maybe_ensure_valid_specular_reflection(sd, N);
       const float anisotropic = saturatef(stack_load(stack, data.anisotropic));
@@ -433,8 +447,11 @@ ccl_device
                   sd->wavelength_pending = lambda;
                 }
                 if (lambda > 0.0f) {
-                  glass_ior = albos_dispersion_ior(
-                      ior, albos_abbe_to_cauchy_b(ior, abbe_number), lambda);
+                  glass_ior = albos_dispersion_ior(ior_absolute,
+                                                   albos_abbe_to_cauchy_b(ior_absolute,
+                                                                          abbe_number),
+                                                   lambda) /
+                              sd->nested_ior_outside;
                 }
               }
 
@@ -443,6 +460,7 @@ ccl_device
               const Spectrum surface_tint = (stack_load(stack, data.transmission_depth) > 0.0f) ?
                                                 one_spectrum() :
                                                 sqrt(clamped_base_color);
+              sd->nested_tint = surface_tint;
 
               const bool backfacing = (sd->flag & SD_BACKFACING);
               bsdf->N = valid_reflection_N;
@@ -809,6 +827,9 @@ ccl_device
         bsdf->T = zero_float3();
 
         float eta = fmaxf(stack_load(stack, bsdf_data.ior), 1e-5f);
+        /* Nested dielectrics: relative to the IOR on the other side. */
+        sd->nested_ior_self = eta;
+        eta /= sd->nested_ior_outside;
         eta = (sd->flag & SD_BACKFACING) ? 1.0f / eta : eta;
 
         /* setup bsdf */
@@ -863,7 +884,28 @@ ccl_device
         bsdf->N = maybe_ensure_valid_specular_reflection(sd, N);
         bsdf->T = zero_float3();
 
-        const float ior = fmaxf(stack_load(stack, bsdf_data.ior), 1e-5f);
+        float ior = fmaxf(stack_load(stack, bsdf_data.ior), 1e-5f);
+
+        /* Albos build: dispersion, the same way as the Principled BSDF. A path without a
+         * wavelength yet uses this point's candidate, and its transmission takes that
+         * wavelength's color. */
+        Spectrum spectral_weight = one_spectrum();
+        const float abbe_number = fmaxf(stack_load(stack, bsdf_data.abbe_number), 0.0f);
+        if (abbe_number > 0.0f) {
+          float lambda = sd->wavelength;
+          if (lambda == 0.0f && sd->wavelength_candidate > 0.0f) {
+            lambda = sd->wavelength_candidate;
+            spectral_weight = albos_wavelength_weight(kg, lambda);
+            sd->wavelength_pending = lambda;
+          }
+          if (lambda > 0.0f) {
+            ior = albos_dispersion_ior(ior, albos_abbe_to_cauchy_b(ior, abbe_number), lambda);
+          }
+        }
+        /* Nested dielectrics: relative to the IOR on the other side. */
+        sd->nested_ior_self = ior;
+        ior /= sd->nested_ior_outside;
+
         bsdf->ior = (sd->flag & SD_BACKFACING) ? 1.0f / ior : ior;
         bsdf->alpha_x = bsdf->alpha_y = sqr(saturatef(stack_load(stack, bsdf_data.roughness)));
 
@@ -874,6 +916,7 @@ ccl_device
         fresnel->reflection_tint = reflective_caustics ? rgb_to_spectrum(color) : zero_spectrum();
         fresnel->transmission_tint = refractive_caustics ? rgb_to_spectrum(color) :
                                                            zero_spectrum();
+        sd->nested_tint = rgb_to_spectrum(color);
         fresnel->thin_film.thickness = thinfilm_thickness;
         fresnel->thin_film.ior = thinfilm_ior;
         /* setup bsdf */
@@ -885,6 +928,8 @@ ccl_device
         }
         const bool is_multiggx = (type == CLOSURE_BSDF_MICROFACET_MULTI_GGX_GLASS_ID);
         bsdf_microfacet_setup_fresnel_generalized_schlick(kg, bsdf, sd->wi, fresnel, is_multiggx);
+        /* After the setup, so energy compensation sees the plain tint. Averages to 1. */
+        fresnel->transmission_tint *= spectral_weight;
       }
       break;
     }

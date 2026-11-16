@@ -24,10 +24,11 @@ extern "C" __global__ void __raygen__kernel_optix_integrator_shade_surface_raytr
 extern "C" __global__ void __raygen__kernel_optix_photon_trace()
 {
   const int global_index = optixGetLaunchIndex().x;
-  const int work_size = optixGetLaunchDimensions().x;
   const int num_photons = kernel_params.num_tiles;
   const int pass = kernel_params.max_tile_work_size;
-  for (int i = global_index; i < num_photons; i += work_size) {
+  /* One photon per thread; shader_eval_offset holds the first photon of this launch. */
+  const int i = kernel_params.shader_eval_offset + global_index;
+  if (i < num_photons) {
     photon_trace<KERNEL_FEATURE_NODE_MASK_SURFACE>(nullptr, global_index, i, num_photons, pass);
   }
 }

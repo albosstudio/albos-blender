@@ -88,3 +88,6 @@ compile_commands.json
 blendcache_*
 *.blend1
 *.blend2
+
+# Albos Smoke solver binary (built by intern/albos_smoke/build.bat).
+/scripts/startup/physics_albos_smoke/bin/

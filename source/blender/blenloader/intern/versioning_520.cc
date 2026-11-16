@@ -609,6 +609,9 @@ void blo_do_versions_520(FileData *fd, Library * /*lib*/, Main *bmain)
    * existed use Multiscatter GGX instead, its closest match. */
   FOREACH_NODETREE_BEGIN (bmain, ntree, id) {
     if (ntree->type == NTREE_SHADER) {
+      /* Albos build: "Abbe Number" was renamed "Dispersion Coefficient" (same values). */
+      version_node_input_socket_name(
+          ntree, SH_NODE_BSDF_PRINCIPLED, "Abbe Number", "Dispersion Coefficient");
       for (bNode &node : ntree->nodes) {
         if (node.type_legacy == SH_NODE_BSDF_PRINCIPLED && node.custom1 == SHD_GLOSSY_ALBOS) {
           node.custom1 = SHD_GLOSSY_MULTI_GGX;

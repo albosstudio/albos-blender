@@ -5,6 +5,7 @@
 #include "session/tile.h"
 
 #include <atomic>
+#include <utility>
 
 #include "graph/node.h"
 #include "scene/background.h"
@@ -347,6 +348,116 @@ void TileManager::reset_scheduling(const BufferParams &params, const int2 tile_s
   tile_state_.next_tile_index = 0;
 
   tile_state_.current_tile = Tile();
+
+  compute_tile_sequence();
+}
+
+/* Albos build: the order tiles are rendered in. Tile (0, 0) is the bottom-left one. */
+void TileManager::compute_tile_sequence()
+{
+  const int nx = tile_state_.num_tiles_x;
+  const int ny = tile_state_.num_tiles_y;
+  tile_sequence_.clear();
+  if (nx <= 0 || ny <= 0) {
+    return;
+  }
+  tile_sequence_.reserve(size_t(nx) * ny);
+  auto add = [&](const int x, const int y) {
+    if (x >= 0 && x < nx && y >= 0 && y < ny) {
+      tile_sequence_.push_back(y * nx + x);
+    }
+  };
+
+  switch (tile_order_) {
+    case TILE_ORDER_TOP_TO_BOTTOM:
+      for (int y = ny - 1; y >= 0; y--) {
+        for (int x = 0; x < nx; x++) {
+          add(x, y);
+        }
+      }
+      break;
+    case TILE_ORDER_BOTTOM_TO_TOP:
+      for (int y = 0; y < ny; y++) {
+        for (int x = 0; x < nx; x++) {
+          add(x, y);
+        }
+      }
+      break;
+    case TILE_ORDER_LEFT_TO_RIGHT:
+      for (int x = 0; x < nx; x++) {
+        for (int y = ny - 1; y >= 0; y--) {
+          add(x, y);
+        }
+      }
+      break;
+    case TILE_ORDER_RIGHT_TO_LEFT:
+      for (int x = nx - 1; x >= 0; x--) {
+        for (int y = ny - 1; y >= 0; y--) {
+          add(x, y);
+        }
+      }
+      break;
+    case TILE_ORDER_HILBERT: {
+      /* Hilbert curve over the smallest power-of-two square covering the tiles. */
+      int n = 1;
+      while (n < max(nx, ny)) {
+        n *= 2;
+      }
+      for (int d = 0; d < n * n; d++) {
+        int x = 0;
+        int y = 0;
+        int t = d;
+        for (int s = 1; s < n; s *= 2) {
+          const int rx = 1 & (t / 2);
+          const int ry = 1 & (t ^ rx);
+          if (ry == 0) {
+            if (rx == 1) {
+              x = s - 1 - x;
+              y = s - 1 - y;
+            }
+            std::swap(x, y);
+          }
+          x += s * rx;
+          y += s * ry;
+          t /= 4;
+        }
+        add(x, y);
+      }
+      break;
+    }
+    case TILE_ORDER_SPIRAL:
+    default: {
+      /* Outward square spiral from the centre tile. */
+      int x = (nx - 1) / 2;
+      int y = (ny - 1) / 2;
+      add(x, y);
+      const int dx[4] = {1, 0, -1, 0};
+      const int dy[4] = {0, 1, 0, -1};
+      int dir = 0;
+      int run = 1;
+      while (int(tile_sequence_.size()) < nx * ny) {
+        for (int twice = 0; twice < 2; twice++) {
+          for (int i = 0; i < run; i++) {
+            x += dx[dir];
+            y += dy[dir];
+            add(x, y);
+          }
+          dir = (dir + 1) % 4;
+        }
+        run++;
+        /* Far enough out that every tile has been visited. */
+        if (run > 2 * max(nx, ny) + 2) {
+          break;
+        }
+      }
+      break;
+    }
+  }
+
+  if (int(tile_sequence_.size()) != nx * ny) {
+    /* Should not happen; fall back to the plain order. */
+    tile_sequence_.clear();
+  }
 }
 
 void TileManager::update(const BufferParams &params, const Scene *scene)
@@ -406,11 +517,12 @@ bool TileManager::next()
 
 Tile TileManager::get_tile_for_index(const int index) const
 {
-  /* TODO(sergey): Consider using hilbert spiral, or. maybe, even configurable. Not sure this
-   * brings a lot of value since this is only applicable to BIG tiles. */
-
-  const int tile_index_y = index / tile_state_.num_tiles_x;
-  const int tile_index_x = index - tile_index_y * tile_state_.num_tiles_x;
+  /* Albos build: tiles follow the chosen tile order. */
+  const int grid_index = (index >= 0 && index < int(tile_sequence_.size())) ?
+                             tile_sequence_[index] :
+                             index;
+  const int tile_index_y = grid_index / tile_state_.num_tiles_x;
+  const int tile_index_x = grid_index - tile_index_y * tile_state_.num_tiles_x;
 
   const int tile_window_x = tile_index_x * tile_size_.x;
   const int tile_window_y = tile_index_y * tile_size_.y;

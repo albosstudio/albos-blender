@@ -1080,6 +1080,8 @@ struct SVMNodeGlassBsdfData {
   SVMInputFloat ior;
   SVMInputFloat thin_film_thickness;
   SVMInputFloat thin_film_ior;
+  /* Albos build: dispersion (Abbe number, 0 = off). */
+  SVMInputFloat abbe_number;
   SVMStackOffset normal_offset;
   uint8_t _pad[3];
 };

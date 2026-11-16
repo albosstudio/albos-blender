@@ -91,6 +91,17 @@ class PHYSICS_PT_add(PhysicButtonsPanel, Panel):
         if obj.type == 'MESH':
             physics_add(col, context.fluid, "Fluid", 'FLUID', 'MOD_FLUIDSIM', True)
 
+        # Albos build: Pyro (scripts/startup/physics_albos_smoke). Meshes are sources, colliders and
+        # sinks; a Volume object is the simulation (Add > Volume > Pyro).
+        if obj.type in {'MESH', 'VOLUME'} and hasattr(obj, "albos_pyro"):
+            physics_add_special(
+                col, obj.albos_pyro.enabled, "Pyro",
+                "albos_pyro.enable",
+                "albos_pyro.disable",
+                'OUTLINER_OB_VOLUME',
+            )
+
+        if obj.type == 'MESH':
             physics_add_special(
                 col, obj.rigid_body, "Rigid Body",
                 "rigidbody.object_add",
