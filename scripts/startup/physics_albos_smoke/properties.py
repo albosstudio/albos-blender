@@ -345,7 +345,8 @@ class PyroSolver(PropertyGroup):
     margin: IntProperty(
         name="Margin", default=1, min=1, max=4,
         description="Blocks of empty voxels kept around the smoke (16 voxels each), so the air around it can move "
-                    "and fast smoke never reaches the edge")
+                    "and fast smoke never reaches the edge. Each extra block costs a lot of graphics memory "
+                    "(2 needs about 40% more than 1)")
     device: EnumProperty(name="Device", items=_devices, default=0,
                          description="Graphics card or processor the simulation runs on")
 
