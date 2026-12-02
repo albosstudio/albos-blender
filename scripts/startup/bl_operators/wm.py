@@ -3462,7 +3462,8 @@ class WM_MT_splash(Menu):
         col2 = split.column()
         col2_title = col2.row()
 
-        found_recent = col2.template_recent_files(rows=5)
+        # Albos build: 3 recent files (5 in stock Blender) to keep the area under the splash small.
+        found_recent = col2.template_recent_files(rows=3)
 
         if found_recent:
             col2_title.label(text="Recent Files")
@@ -3488,20 +3489,17 @@ class WM_MT_splash(Menu):
 
         split = layout.split()
 
+        # Albos build: one row, no Open... (File > Open, Ctrl+O) or What's New.
         col1 = split.column()
-        sub = col1.row()
-        sub.operator_context = 'INVOKE_DEFAULT'
-        sub.operator("wm.open_mainfile", text="Open...", icon='FILE_FOLDER')
         col1.operator("wm.recover_last_session", icon='RECOVER_LAST')
 
         col2 = split.column()
 
-        col2.operator("wm.url_open_preset", text="What's New", icon='URL').type = 'RELEASE_NOTES'
         col2.operator("wm.url_open_preset", text="Donate to Blender", icon='FUND').type = 'FUND'
 
-        layout.separator()
-
+        # Albos build: one gap at the bottom instead of two.
         if (not bpy.app.online_access) and bpy.app.online_access_override:
+            layout.separator()
             self.layout.label(text="Running in Offline Mode", icon='INTERNET_OFFLINE')
 
         layout.separator()

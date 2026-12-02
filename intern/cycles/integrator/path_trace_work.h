@@ -80,7 +80,13 @@ class PathTraceWork {
 
   /* Trace a pass of photons into the photon map, replacing the previous one. */
   virtual void trace_photons(const int /*num_photons*/, const int /*pass*/) {}
-  /* Caustics Mode Cached: the photon map holds the render's single pass. */
+
+  /* Albos build: adaptive photons. How many of this work's pixels adaptive sampling has left to
+   * render, or -1 when not known (all of them). Photon passes shrink as pixels converge. */
+  void set_adaptive_active_pixels(const int num)
+  {
+    adaptive_active_pixels_ = num;
+  }
 
   /* Copy render result from this work to the corresponding place of the GPU display.
    *
@@ -206,6 +212,9 @@ class PathTraceWork {
   BufferParams effective_buffer_params_;
   BufferParams effective_denoised_big_tile_params_;
   BufferParams effective_denoised_buffer_params_;
+
+  /* Albos build: see set_adaptive_active_pixels(). */
+  int adaptive_active_pixels_ = -1;
 
   const bool *cancel_requested_flag_ = nullptr;
 };

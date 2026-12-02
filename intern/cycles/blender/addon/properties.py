@@ -1365,6 +1365,14 @@ class CyclesMaterialSettings(bpy.types.PropertyGroup):
         "settings (Light Paths > Caustics)",
         default=False,
     )
+    light_volumes_inside: BoolProperty(
+        name="Light Volumes Inside",
+        description="Light reaches volumes inside this glass straight through it, taking on the "
+        "glass color, so smoke, liquid or fog inside glass render with far less noise. Only for "
+        "volumes inside the glass object: it still casts shadows into volumes around it. Turn off "
+        "for the fully physical (much noisier) light through the glass",
+        default=True,
+    )
     nested_priority: IntProperty(
         name="Nested Priority",
         description="For glass and liquids that overlap, like the liquid in a bottle modeled "

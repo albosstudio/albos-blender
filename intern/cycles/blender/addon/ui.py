@@ -2103,6 +2103,7 @@ class CYCLES_MATERIAL_PT_settings_surface(CyclesButtonsPanel, Panel):
         col.prop(mat, "use_transparent_shadow")
         col.prop(cmat, "use_bump_map_correction")
         col.prop(cmat, "nested_priority")
+        col.prop(cmat, "light_volumes_inside")
 
     def draw(self, context):
         self.draw_shared(self, context.material)

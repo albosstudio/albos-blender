@@ -3430,7 +3430,10 @@ static void widget_menu_back(uiWidgetColors *wcol,
   }
 
   GPU_blend(GPU_BLEND_ALPHA);
-  const float radius = widget_radius_from_zoom(zoom, wcol);
+  /* Albos build: the splash matches the round corners of its picture. */
+  const float radius = (block_flag & BLOCK_SPLASH) ?
+                           SPLASH_CORNER_RADIUS_FAC * U.widget_unit * zoom :
+                           widget_radius_from_zoom(zoom, wcol);
   widget_softshadow(rect, roundboxalign, radius);
 
   round_box_edges(&wtb, roundboxalign, rect, radius);

@@ -53,6 +53,7 @@ NODE_DEFINE(Shader)
   SOCKET_BOOLEAN(cast_caustics, "Cast Caustics", false);
   SOCKET_FLOAT(caustic_intensity, "Caustic Intensity", 1.0f);
   SOCKET_INT(nested_priority, "Nested Priority", 0);
+  SOCKET_BOOLEAN(light_volumes_inside, "Light Volumes Inside", true);
 
   static NodeEnum volume_sampling_method_enum;
   volume_sampling_method_enum.insert("distance", VOLUME_SAMPLING_DISTANCE);
@@ -626,6 +627,7 @@ void ShaderManager::device_update_common(Device * /*device*/,
   KernelShader *kshader = dscene->shaders.alloc(scene->shaders.size());
   bool has_transparent_shadow = false;
   bool use_nested_dielectrics = false;
+  bool use_glass_light_volumes = false;
 
   for (Shader *shader : scene->shaders) {
     uint flag = 0;
@@ -705,8 +707,23 @@ void ShaderManager::device_update_common(Device * /*device*/,
 
     /* Dispersion needs a wavelength per path. Only shaders that can disperse pay for it. */
     bool use_dispersion = false;
+    /* Albos build: glass light pass (glass_pass.h), for shaders that can refract. */
+    bool is_glass = false;
     if (shader->graph) {
       for (ShaderNode *node : shader->graph->nodes) {
+        if (node->type == GlassBsdfNode::get_node_type() ||
+            node->type == RefractionBsdfNode::get_node_type())
+        {
+          is_glass = true;
+        }
+        else if (node->type == PrincipledBsdfNode::get_node_type()) {
+          PrincipledBsdfNode *principled = static_cast<PrincipledBsdfNode *>(node);
+          if (principled->input("Transmission Weight")->link ||
+              principled->get_transmission_weight() > 0.0f)
+          {
+            is_glass = true;
+          }
+        }
         if (node->type == PrincipledBsdfNode::get_node_type()) {
           PrincipledBsdfNode *principled = static_cast<PrincipledBsdfNode *>(node);
           if (principled->input("Dispersion Coefficient")->link ||
@@ -736,6 +753,14 @@ void ShaderManager::device_update_common(Device * /*device*/,
     /* Nested dielectrics, from the material settings. */
     kshader->nested_priority = max(shader->get_nested_priority(), 0);
     use_nested_dielectrics |= kshader->nested_priority > 0;
+    kshader->albos_glass = 0;
+    if (is_glass) {
+      kshader->albos_glass |= SHADER_ALBOS_GLASS;
+      if (shader->get_light_volumes_inside()) {
+        kshader->albos_glass |= SHADER_ALBOS_GLASS_LIGHT_VOLUMES;
+        use_glass_light_volumes |= shader->reference_count() > 0;
+      }
+    }
     kshader->constant_emission[0] = shader->emission_estimate.x;
     kshader->constant_emission[1] = shader->emission_estimate.y;
     kshader->constant_emission[2] = shader->emission_estimate.z;
@@ -762,6 +787,12 @@ void ShaderManager::device_update_common(Device * /*device*/,
   /* TODO(sergey): De-duplicate with flags set in integrator.cpp. */
   kintegrator->transparent_shadows = has_transparent_shadow;
   kintegrator->use_nested_dielectrics = use_nested_dielectrics;
+  /* The object bounds this needs are on the device whenever the scene has a volume (object.cpp),
+   * and only rays from volumes use them. */
+  kintegrator->use_glass_light_volumes = (kintegrator->use_glass_light_volumes &
+                                          GLASS_LIGHT_VOLUMES_BOUNDS) |
+                                         (use_glass_light_volumes ? GLASS_LIGHT_VOLUMES_SHADERS :
+                                                                    0);
 
   /* film */
   KernelFilm *kfilm = &dscene->data.film;

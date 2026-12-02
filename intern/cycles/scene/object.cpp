@@ -6,6 +6,7 @@
 
 #include "device/device.h"
 #include "kernel/types.h"
+#include "scene/background.h"
 #include "scene/camera.h"
 #include "scene/curves.h"
 #include "scene/hair.h"
@@ -1065,6 +1066,29 @@ void ObjectManager::device_update_flags(Device * /*unused*/,
   /* Copy object flag. */
   dscene->object_flag.copy_to_device();
   dscene->object_flag.clear_modified();
+
+  /* Albos build: glass light pass (glass_pass.h). Glass lets light into a volume when the point
+   * in the volume is inside the glass object's bounds. Only scenes with volumes need them. */
+  const Shader *background_shader = scene->background->get_shader(scene);
+  const bool has_volume = has_volume_objects ||
+                          (background_shader && background_shader->has_volume);
+  if (has_volume && bounds_valid) {
+    float4 *bounds = dscene->object_bounds.alloc(scene->objects.size() * 2);
+    for (Object *object : scene->objects) {
+      const BoundBox &b = object->bounds;
+      const bool valid = b.valid();
+      bounds[object->index * 2] = valid ? make_float4(b.min.x, b.min.y, b.min.z, 0.0f) :
+                                          make_float4(FLT_MAX, FLT_MAX, FLT_MAX, 0.0f);
+      bounds[object->index * 2 + 1] = valid ? make_float4(b.max.x, b.max.y, b.max.z, 0.0f) :
+                                              make_float4(-FLT_MAX, -FLT_MAX, -FLT_MAX, 0.0f);
+    }
+    dscene->object_bounds.copy_to_device();
+    dscene->data.integrator.use_glass_light_volumes |= GLASS_LIGHT_VOLUMES_BOUNDS;
+  }
+  else if (!has_volume) {
+    dscene->object_bounds.free();
+    dscene->data.integrator.use_glass_light_volumes &= ~GLASS_LIGHT_VOLUMES_BOUNDS;
+  }
 }
 
 void ObjectManager::device_update_geom_offsets(Device * /*unused*/,
@@ -1167,6 +1191,7 @@ void ObjectManager::device_free(Device * /*unused*/, DeviceScene *dscene, bool f
   dscene->object_motion.free_if_need_realloc(force_free);
   dscene->object_flag.free_if_need_realloc(force_free);
   dscene->object_prim_offset.free_if_need_realloc(force_free);
+  dscene->object_bounds.free_if_need_realloc(force_free);
 }
 
 void ObjectManager::apply_static_transforms(DeviceScene *dscene, Scene *scene, Progress &progress)

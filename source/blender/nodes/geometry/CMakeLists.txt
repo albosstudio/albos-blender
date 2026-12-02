@@ -212,6 +212,7 @@ set(SRC
   nodes/node_geo_mouse_position.cc
   nodes/node_geo_object_info.cc
   nodes/node_geo_offset_point_in_curve.cc
+  nodes/node_geo_particle_solver.cc
   nodes/node_geo_points.cc
   nodes/node_geo_points_to_curves.cc
   nodes/node_geo_points_to_sdf_grid.cc

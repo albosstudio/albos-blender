@@ -98,6 +98,8 @@ class DeviceScene {
   device_vector<KernelOctreeRoot> volume_tree_roots;
   device_vector<int> volume_tree_root_ids;
   device_vector<float> volume_step_size;
+  /* Albos build: object bounds for the glass light pass. */
+  device_vector<float4> object_bounds;
 
   /* Image textures */
   device_vector<KernelImageTexture> image_textures;

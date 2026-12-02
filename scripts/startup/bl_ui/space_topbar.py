@@ -245,7 +245,8 @@ class TOPBAR_MT_file_new(Menu):
 
         # Limit number of templates in splash screen, spill over into more menu.
         paths = TOPBAR_MT_file_new.app_template_paths()
-        splash_limit = 6
+        # Albos build: General, 2 templates and "More..." (stock: 6 rows), to match 3 recent files.
+        splash_limit = 4
 
         if use_splash:
             show_more = len(paths) > (splash_limit - 1)

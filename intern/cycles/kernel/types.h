@@ -279,6 +279,12 @@ enum PathRayFlag : uint32_t {
 
   /* The current shadow ray is a light linking (forward) and not next-event shadow ray. */
   PATH_RAY_SHADOW_FOR_LIGHT_LINKING = (1U << 25U),
+
+  /* Albos build: glass light pass (see glass_pass.h). A shadow ray from a point in a volume. */
+  PATH_RAY_VOLUME_LIGHT = (1U << 26U),
+  /* Albos build: the path scattered in a volume and has not hit a surface since, other than
+   * glass it went straight through. */
+  PATH_RAY_VOLUME_SCATTERED = (1U << 27U),
 };
 
 // 8bit enum, just in case we need to move more variables in it
@@ -1753,8 +1759,25 @@ struct KernelShader {
   float caustic_intensity;
   /* Albos build: Nested Priority from the material settings, 0 for no nesting. */
   int nested_priority;
-  int pad2;
+  /* Albos build: glass light pass, #ShaderAlbosGlass flags. */
+  int albos_glass;
   int pad3;
+};
+
+/* Albos build: #KernelIntegrator.use_glass_light_volumes, set by the shader and object updates
+ * on their own, so the object bounds are only read once they are on the device. */
+enum GlassLightVolumes {
+  GLASS_LIGHT_VOLUMES_SHADERS = (1 << 0),
+  GLASS_LIGHT_VOLUMES_BOUNDS = (1 << 1),
+  GLASS_LIGHT_VOLUMES_READY = (GLASS_LIGHT_VOLUMES_SHADERS | GLASS_LIGHT_VOLUMES_BOUNDS),
+};
+
+/* Albos build: #KernelShader.albos_glass. */
+enum ShaderAlbosGlass {
+  /* Has a Glass, Refraction or Principled BSDF with transmission. */
+  SHADER_ALBOS_GLASS = (1 << 0),
+  /* "Light Volumes Inside" is on in the material settings. */
+  SHADER_ALBOS_GLASS_LIGHT_VOLUMES = (1 << 1),
 };
 static_assert_align(KernelShader, 16);
 

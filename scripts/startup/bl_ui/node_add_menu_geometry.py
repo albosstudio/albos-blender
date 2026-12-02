@@ -2,6 +2,8 @@
 #
 # SPDX-License-Identifier: GPL-2.0-or-later
 
+import sys
+
 import bpy
 from bl_ui import node_add_menu
 from bpy.app.translations import (
@@ -651,6 +653,9 @@ class NODE_MT_gn_simulation_base(node_add_menu.NodeMenu):
         layout = self.layout
         self.simulation_zone(layout, label="Simulation")
         layout.separator()
+        if albos_particle_nodes := sys.modules.get("albos_particle_nodes"):
+            albos_particle_nodes.draw_simulation_menu(layout)
+        self.node_operator(layout, "GeometryNodeParticleSolver")
         self.node_operator(layout, "GeometryNodeXPBDSolver")
 
         self.draw_assets_for_catalog(layout, self.bl_label)
@@ -702,6 +707,7 @@ class NODE_MT_gn_texture_base(node_add_menu.NodeMenu):
         layout = self.layout
         self.node_operator(layout, "ShaderNodeTexBrick")
         self.node_operator(layout, "ShaderNodeTexChecker")
+        self.node_operator(layout, "FunctionNodeCurlNoise")
         self.node_operator(layout, "ShaderNodeTexGabor")
         self.node_operator(layout, "ShaderNodeTexGradient")
         self.node_operator(layout, "GeometryNodeImageTexture")

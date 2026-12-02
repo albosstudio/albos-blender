@@ -2539,7 +2539,8 @@ ccl_device_forceinline void integrate_volume_direct_light(
   INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, sample) = INTEGRATOR_STATE(
       state, path, sample);
   INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, visibility) = path_visibility;
-  INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, flag) = shadow_flag;
+  /* Albos build: glass around the volume lets this shadow ray through (glass_pass.h). */
+  INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, flag) = shadow_flag | PATH_RAY_VOLUME_LIGHT;
   INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, bounce) = bounce;
   INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, transparent_bounce) = transparent_bounce;
   INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, diffuse_bounce) = INTEGRATOR_STATE(
@@ -2628,6 +2629,8 @@ ccl_device_forceinline bool integrate_volume_phase_scatter(
    * lose it), so after scattering here the path is no longer a caustic chain and keeps the lamp
    * light it finds. */
   INTEGRATOR_STATE_WRITE(state, path, photon_flags) = 0;
+  /* Albos build: glass around the volume lets this ray straight through (glass_pass.h). */
+  INTEGRATOR_STATE_WRITE(state, path, flag) |= PATH_RAY_VOLUME_SCATTERED;
 
   /* Setup ray. */
   INTEGRATOR_STATE_WRITE(state, ray, P) = sd->P;

@@ -322,7 +322,15 @@ enum {
    * and inherited by sub-menus from their parent.
    */
   BLOCK_NO_ACCELERATOR_KEYS = 1 << 27,
+  /**
+   * Albos build: the splash screen. Its popup corners use #SPLASH_CORNER_RADIUS_FAC so they match
+   * the round corners of the splash picture.
+   */
+  BLOCK_SPLASH = 1 << 28,
 };
+
+/** Albos build: corner radius of the splash picture and its popup, in widget units. */
+#define SPLASH_CORNER_RADIUS_FAC 0.5f
 
 /** #PopupBlockHandle.menuretval */
 enum {

@@ -16,10 +16,10 @@ Two ways to ship the same code:
 
 if "properties" in locals():
     import importlib
-    for _m in (properties, engine, replay, ops, particles, ui):
+    for _m in (properties, engine, replay, ops, particles, burst, ui):
         importlib.reload(_m)
 else:
-    from . import properties, engine, replay, ops, particles, ui
+    from . import properties, engine, replay, ops, particles, burst, ui
 
 import bpy
 
@@ -49,6 +49,7 @@ def register():
     properties.register()
     ops.register()
     particles.register()
+    burst.register()
     replay.register()
     ui.register()
     if not engine.BUILT_IN:
@@ -64,6 +65,7 @@ def unregister():
         bpy.types.PHYSICS_PT_add.remove(_physics_button)
     ui.unregister()
     replay.unregister()
+    burst.unregister()
     particles.unregister()
     ops.unregister()
     properties.unregister()

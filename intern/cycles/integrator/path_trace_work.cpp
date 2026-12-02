@@ -61,9 +61,30 @@ void PathTraceWork::render_samples_with_photons(RenderStatistics &statistics,
     return;
   }
 
+  /* Adaptive photons: once adaptive sampling stops rendering converged pixels, each sample
+   * costs less path tracing but the same photon tracing, so photons take over the render time.
+   * Fewer photons per sample make the pixels still rendering a bit noisier per sample, but
+   * samples get much cheaper. Balancing the two (least time for the same noise), the best
+   * photon count follows the
+   * square root of the share of pixels still rendering: a quarter of the pixels left, half the
+   * photons. The photon map is normalized by the photon count, so brightness is unchanged.
+   * Kept above a sixteenth so the last pixels' caustics don't get too noisy per sample. */
+  int photons_per_sample = kintegrator.photon_per_sample;
+  const int64_t num_pixels = int64_t(effective_buffer_params_.width) *
+                             effective_buffer_params_.height;
+  if (adaptive_active_pixels_ >= 0 && num_pixels > 0) {
+    const float share = clamp(float(adaptive_active_pixels_) / float(num_pixels), 0.0f, 1.0f);
+    const float scale = max(sqrtf(share), 1.0f / 16.0f);
+    photons_per_sample = max(int(ceilf(float(photons_per_sample) * scale)), 1);
+  }
+
   /* Each pass of photons serves a few samples; the photon count scales with them, so every
-   * sample gets the same number of photons. */
-  const int samples_per_pass = max(kintegrator.photon_samples_per_pass, 1);
+   * sample gets the same number of photons. As many samples as the photon storage holds (at
+   * most 64): with fewer photons per sample, one pass serves a whole adaptive step instead of
+   * four samples. Each pass splits the path tracing into a separate launch, whose start and
+   * finish cost far more than its few pixels once most have converged. */
+  const int samples_per_pass = clamp(
+      max(kintegrator.photon_capacity, 1) / max(photons_per_sample, 1), 1, 64);
   float occupancy_sum = 0.0f;
   int num_passes = 0;
   for (int done = 0; done < samples_num; done += samples_per_pass) {
@@ -71,7 +92,7 @@ void PathTraceWork::render_samples_with_photons(RenderStatistics &statistics,
       break;
     }
     const int num_samples = min(samples_per_pass, samples_num - done);
-    trace_photons(kintegrator.photon_per_sample * num_samples,
+    trace_photons(photons_per_sample * num_samples,
                   start_sample + sample_offset + done);
 
     RenderStatistics pass_statistics;

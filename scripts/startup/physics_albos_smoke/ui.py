@@ -349,6 +349,8 @@ class PHYSICS_PT_albos_pyro_cache(SolverSubPanel, Panel):
         sub.prop(s, "out_fuel")
         col.prop(s, "out_color")
         col.prop(s, "out_scatter")
+        # A small gap: Velocity and Mask by Density belong together.
+        col.separator(factor=0.5)
         col.prop(s, "out_velocity")
         sub = col.column()
         sub.active = s.out_velocity

@@ -39,6 +39,10 @@ KERNEL_DATA_ARRAY(KernelPhotonTriangle, photon_triangles)
 KERNEL_DATA_ARRAY_WRITABLE(KernelPhoton, photons)
 KERNEL_DATA_ARRAY_WRITABLE(uint, photon_grid)
 
+/* Albos build: world space bounding box of each object (min, max), for the glass light pass. Only
+ * filled when the scene has volumes. */
+KERNEL_DATA_ARRAY(float4, object_bounds)
+
 /* triangles */
 KERNEL_DATA_ARRAY(uint, tri_shader)
 KERNEL_DATA_ARRAY(packed_uint3, tri_vindex)

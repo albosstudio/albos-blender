@@ -16,6 +16,7 @@
 #include "kernel/geom/motion_triangle.h"
 #include "kernel/geom/triangle.h"
 
+#include "kernel/integrator/glass_pass.h"
 #include "kernel/integrator/guiding.h"
 #include "kernel/integrator/nested_dielectric.h"
 #include "kernel/integrator/photon.h"
@@ -724,6 +725,43 @@ ccl_device_forceinline int integrate_surface_nested_skip(KernelGlobals kg,
   return LABEL_TRANSMIT | LABEL_TRANSPARENT;
 }
 
+/* Albos build: glass light pass (glass_pass.h). The path goes straight through this glass,
+ * taking on its color, like through a transparent surface. */
+template<uint node_feature_mask>
+ccl_device_forceinline int integrate_surface_glass_pass(KernelGlobals kg,
+                                                        IntegratorState state,
+                                                        ccl_private ShaderData *sd,
+                                                        const int nest_priority,
+                                                        ccl_global float *ccl_restrict
+                                                            render_buffer,
+                                                        const PathRayVisibility path_visibility,
+                                                        const uint32_t path_flag)
+{
+  if (integrate_surface_terminate(state, path_flag)) {
+    return LABEL_NONE;
+  }
+  /* With closures, also when the path is out of bounces (it may only be out of transparent
+   * ones, which this pass doesn't count). */
+  sd->wavelength = INTEGRATOR_STATE(state, path, wavelength);
+  surface_shader_eval<node_feature_mask>(
+      kg, state, sd, render_buffer, path_visibility, path_flag & ~PATH_RAY_TERMINATE);
+  if (sd->flag & SD_CACHE_MISS) {
+    return LABEL_CACHE_MISS;
+  }
+  INTEGRATOR_STATE_WRITE(state, path, throughput) *= surface_shader_glass_transmittance(
+      sd, true);
+  if (nest_priority > 0) {
+    nested_enter_exit(kg, state, sd, nest_priority);
+  }
+
+  INTEGRATOR_STATE_WRITE(state, ray, tmin) = intersection_t_offset(sd->ray_length);
+  path_state_next(kg, state, LABEL_TRANSMIT | LABEL_TRANSPARENT, sd->flag);
+#ifdef __VOLUME__
+  volume_stack_enter_exit<false>(kg, state, sd);
+#endif
+  return LABEL_TRANSMIT | LABEL_TRANSPARENT;
+}
+
 #if defined(__AO__)
 ccl_device_forceinline void integrate_surface_ao(KernelGlobals kg,
                                                  IntegratorState state,
@@ -852,6 +890,20 @@ ccl_device int integrate_surface(KernelGlobals kg,
           kg, state, &sd, nest_priority, render_buffer, path_visibility, path_flag);
     }
     sd.nested_ior_outside = ior_outside;
+  }
+
+  /* Albos build: glass light pass (glass_pass.h). Rays from a volume go straight through the
+   * glass around it. Any other surface ends the volume's scattering. */
+  if (!(sd.flag & SD_HAS_ONLY_VOLUME) && !(path_flag & PATH_RAY_SUBSURFACE)) {
+    if ((path_flag & PATH_RAY_VOLUME_SCATTERED) &&
+        glass_pass_volume_light(kg, sd.shader, sd.object, INTEGRATOR_STATE(state, ray, P)))
+    {
+      return integrate_surface_glass_pass<node_feature_mask>(
+          kg, state, &sd, nest_priority, render_buffer, path_visibility, path_flag);
+    }
+    if (path_flag & PATH_RAY_VOLUME_SCATTERED) {
+      INTEGRATOR_STATE_WRITE(state, path, flag) &= ~PATH_RAY_VOLUME_SCATTERED;
+    }
   }
 
   /* Skip most work for volume bounding surface. */

@@ -260,7 +260,7 @@ void Integrator::device_update(Device *device, DeviceScene *dscene, Scene *scene
     }
     /* keep this in sync with SD_HAS_TRANSPARENT_SHADOW in shader.cpp */
     if ((shader->has_surface_transparent && shader->get_use_transparent_shadow()) ||
-        shader->has_volume)
+        shader->has_volume || shader->get_light_volumes_inside())
     {
       kintegrator->transparent_shadows = true;
       break;

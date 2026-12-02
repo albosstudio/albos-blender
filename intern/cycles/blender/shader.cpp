@@ -1716,6 +1716,7 @@ void BlenderSync::sync_materials(blender::Depsgraph &b_depsgraph,
       shader->set_cast_caustics(get_boolean(cmat, "cast_caustics"));
       shader->set_caustic_intensity(get_float(cmat, "caustic_intensity"));
       shader->set_nested_priority(get_int(cmat, "nested_priority"));
+      shader->set_light_volumes_inside(get_boolean(cmat, "light_volumes_inside"));
       shader->set_volume_sampling_method(get_volume_sampling(cmat));
       shader->set_volume_interpolation_method(get_volume_interpolation(cmat));
       shader->set_volume_step_rate(get_float(cmat, "volume_step_rate"));

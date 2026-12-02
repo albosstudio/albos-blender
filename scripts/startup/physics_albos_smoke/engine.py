@@ -413,7 +413,8 @@ def setting_lines(ob, scene, frame=None, curves=None):
         lines += [f"bound.{a}.closed={int(bd.mode == 'CLOSED')}", f"bound.{a}.above={int(bd.side == 'ABOVE')}",
                   f"bound.{a}.value={_f(bd.value)}"]
     b = s.buoyancy
-    lines += [f"buoyancy={_f(b.temperature)}", f"buoyancy.on={int(b.enable)}", f"buoyancy.density={_f(b.density)}"]
+    # The solver takes the density's pull against Direction: Density Buoyancy is along it.
+    lines += [f"buoyancy={_f(b.temperature)}", f"buoyancy.on={int(b.enable)}", f"buoyancy.density={_f(-b.density)}"]
     lines += [f"buoyancy.d{a}={_f(v)}" for a, v in zip("xyz", b.direction)]
     w = s.wind
     lines += [f"wind={_f(w.acceleration)}", f"wind.on={int(w.enable)}", f"wind.model={w.model.lower()}"]
@@ -627,7 +628,7 @@ def point_info(ob, depsgraph):
     if data is None:
         return 0, []
     found = []
-    for name in ("radius", "velocity") + POINT_VALUES:
+    for name in ("radius", "velocity", "trail_start") + POINT_VALUES:
         a = data.attributes.get(name)
         if a is not None and a.domain == 'POINT':
             found.append(name)
@@ -661,8 +662,16 @@ def evaluate_points(ob, depsgraph):
         arr = _point_attribute(attrs, name, n)
         if arr is not None and arr.ndim == (2 if name == "color" else 1):
             values[name] = arr
+    # Trails: back along the velocity, or towards each point's own "trail_start" (where it was a
+    # frame ago, which a Pyro Burst Source gives: its velocity is the push the smoke gets, which
+    # can be much more than the points' real motion).
+    start = _point_attribute(attrs, "trail_start", n)
     del geo
-    tails = loc - vel * (p.trail_length / scene_fps(depsgraph.scene))
+    if start is not None and start.ndim == 2:
+        start = start @ m[:3, :3].T + m[:3, 3]
+        tails = loc + (start - loc) * p.trail_length
+    else:
+        tails = loc - vel * (p.trail_length / scene_fps(depsgraph.scene))
 
     def f32(a):
         return np.ascontiguousarray(a, dtype=np.float32)

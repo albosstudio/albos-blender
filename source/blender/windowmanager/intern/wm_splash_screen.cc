@@ -98,6 +98,8 @@ static void wm_block_splash_close(bContext *C, ui::Block *block)
 }
 
 #ifndef WITH_HEADLESS
+/* Albos build: all four corners are round, with the same radius as the splash popup's corners
+ * (#SPLASH_CORNER_RADIUS_FAC). Alpha is multiplied, before #IMB_premultiply_alpha. */
 static void wm_block_splash_image_roundcorners_add(ImBuf *ibuf)
 {
   uchar *rct = ibuf->byte_data_for_write();
@@ -105,47 +107,29 @@ static void wm_block_splash_image_roundcorners_add(ImBuf *ibuf)
     return;
   }
 
-  bTheme *btheme = ui::theme::theme_get();
-  const float roundness = btheme->tui.wcol_menu_back.roundness * UI_SCALE_FAC;
-  const int size = roundness * 20;
+  const float radius = SPLASH_CORNER_RADIUS_FAC * U.widget_unit;
+  const int size = int(ceilf(radius));
+  if (size <= 0 || 2 * size > ibuf->x || 2 * size > ibuf->y) {
+    return;
+  }
 
-  if (size < ibuf->x && size < ibuf->y) {
-    /* Y-axis initial offset. */
-    rct += 4 * (ibuf->y - size) * ibuf->x;
-
-    for (int y = 0; y < size; y++) {
-      for (int x = 0; x < size; x++, rct += 4) {
-        const float pixel = 1.0 / size;
-        const float u = pixel * x;
-        const float v = pixel * y;
-        const float distance = sqrt(u * u + v * v);
-
-        /* Pointer offset to the alpha value of pixel. */
-        /* NOTE: the left corner is flipped in the X-axis. */
-        const int offset_l = 4 * (size - x - x - 1) + 3;
-        const int offset_r = 4 * (ibuf->x - size) + 3;
-
-        if (distance > 1.0) {
-          rct[offset_l] = 0;
-          rct[offset_r] = 0;
-        }
-        else {
-          /* Create a single pixel wide transition for anti-aliasing.
-           * Invert the distance and map its range [0, 1] to [0, pixel]. */
-          const float fac = (1.0 - distance) * size;
-
-          if (fac > 1.0) {
-            continue;
-          }
-
-          const uchar alpha = unit_float_to_uchar_clamp(fac);
-          rct[offset_l] = alpha;
-          rct[offset_r] = alpha;
+  for (int y = 0; y < size; y++) {
+    for (int x = 0; x < size; x++) {
+      /* How much of this pixel is inside the arc (one pixel wide anti-aliased edge). */
+      const float dx = std::max(radius - (float(x) + 0.5f), 0.0f);
+      const float dy = std::max(radius - (float(y) + 0.5f), 0.0f);
+      const float coverage = clamp_f(radius + 0.5f - sqrtf(dx * dx + dy * dy), 0.0f, 1.0f);
+      if (coverage >= 1.0f) {
+        continue;
+      }
+      const int xs[2] = {x, ibuf->x - 1 - x};
+      const int ys[2] = {y, ibuf->y - 1 - y};
+      for (const int py : ys) {
+        for (const int px : xs) {
+          uchar *alpha = rct + 4 * (size_t(py) * size_t(ibuf->x) + size_t(px)) + 3;
+          *alpha = uchar(float(*alpha) * coverage + 0.5f);
         }
       }
-
-      /* X-axis offset to the next row. */
-      rct += 4 * (ibuf->x - size);
     }
   }
 }
@@ -510,6 +494,8 @@ static ui::Block *wm_block_splash_create(bContext *C, ARegion *region, void * /*
    * with the OS when the splash shows, window clipping in this case gives
    * ugly results and clipping the splash isn't useful anyway, just disable it #32938. */
   block_flag_enable(block, ui::BLOCK_LOOP | ui::BLOCK_KEEP_OPEN | ui::BLOCK_NO_WIN_CLIP);
+  /* Albos build: the splash's popup corners match its picture's. */
+  block_flag_enable(block, ui::BLOCK_SPLASH);
   block_theme_style_set(block, ui::BLOCK_THEME_STYLE_POPUP);
 
   int splash_width = style->widget.points * 45 * UI_SCALE_FAC;

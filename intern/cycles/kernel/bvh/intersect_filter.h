@@ -22,6 +22,7 @@
 
 #include "kernel/bvh/util.h"
 #include "kernel/globals.h"
+#include "kernel/integrator/glass_pass.h"
 #include "kernel/integrator/state.h"
 #include "kernel/integrator/state_util.h"
 #include "kernel/types.h"
@@ -169,9 +170,19 @@ ccl_device_forceinline bool bvh_shadow_all_anyhit_filter(
    * shadow shader? */
   const int shader_flags = intersection_get_shader_flags(kg, isect.prim, isect.type);
   if ((shader_flags & SD_HAS_TRANSPARENT_SHADOW) == 0) {
-    /* No transparent shadows for the shader, all light is blocked, and we can stop immediately. */
-    payload.throughput = 0.0f;
-    return false;
+    /* Albos build: glass lets the light through to a volume inside it (glass_pass.h). */
+    if (!(kernel_data.integrator.use_glass_light_volumes && (isect.type & PRIMITIVE_CURVE) == 0 &&
+          (INTEGRATOR_STATE(state, shadow_path, flag) & PATH_RAY_VOLUME_LIGHT) &&
+          glass_pass_volume_light(kg,
+                                  intersection_get_shader(kg, &isect),
+                                  isect.object,
+                                  INTEGRATOR_STATE(state, shadow_ray, P))))
+    {
+      /* No transparent shadows for the shader, all light is blocked, and we can stop
+       * immediately. */
+      payload.throughput = 0.0f;
+      return false;
+    }
   }
 
   /* Fetch commonly accessed payload data, ensuring that it is used from either register to a

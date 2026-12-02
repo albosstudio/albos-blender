@@ -10610,6 +10610,7 @@ static void rna_def_nodes(BlenderRNA *brna)
   define("FunctionNode", "FunctionNodeRotateEuler", def_fn_rotate_euler);
   define("FunctionNode", "FunctionNodeRotateRotation");
   define("FunctionNode", "FunctionNodeRotateVector");
+  define("FunctionNode", "FunctionNodeCurlNoise");
   define("FunctionNode", "FunctionNodeRotationToAxisAngle");
   define("FunctionNode", "FunctionNodeRotationToEuler");
   define("FunctionNode", "FunctionNodeRotationToQuaternion");
@@ -10801,6 +10802,7 @@ static void rna_def_nodes(BlenderRNA *brna)
   define("GeometryNode", "GeometryNodeProximity");
   define("GeometryNode", "GeometryNodeRaycast");
   define("GeometryNode", "GeometryNodeRealizeInstances");
+  define("GeometryNode", "GeometryNodeParticleSolver");
   define("GeometryNode", "GeometryNodeRemesh");
   define("GeometryNode", "GeometryNodeRemoveAttribute");
   define("GeometryNode", "GeometryNodeRenameAttribute");

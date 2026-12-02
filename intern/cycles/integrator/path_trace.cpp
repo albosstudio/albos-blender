@@ -405,6 +405,8 @@ void PathTrace::init_render_buffers(const RenderWork &render_work)
   if (render_work.init_render_buffers) {
     parallel_for_each(path_trace_works_, [&](unique_ptr<PathTraceWork> &path_trace_work) {
       path_trace_work->zero_render_buffers();
+      /* Albos build: adaptive photons, every pixel renders again. */
+      path_trace_work->set_adaptive_active_pixels(-1);
     });
 
     tile_buffer_read();
@@ -485,6 +487,8 @@ void PathTrace::adaptive_sample(RenderWork &render_work)
       const uint num_active_pixels_in_work =
           path_trace_work->adaptive_sampling_converge_filter_count_active(
               render_work.adaptive_sampling.threshold, render_work.adaptive_sampling.reset);
+      /* Albos build: adaptive photons. */
+      path_trace_work->set_adaptive_active_pixels(int(num_active_pixels_in_work));
       if (num_active_pixels_in_work) {
         atomic_add_and_fetch_u(&num_active_pixels, num_active_pixels_in_work);
       }

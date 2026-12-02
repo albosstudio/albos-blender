@@ -36,8 +36,12 @@ class PyroBuoyancy(PropertyGroup):
         default=1.0, soft_min=0.0, soft_max=10.0)
     density: FloatProperty(
         name="Density Buoyancy",
-        description="Downward acceleration per unit of density, in m/s². Makes thick smoke sink",
-        default=0.0, soft_min=0.0, soft_max=10.0)
+        description="Acceleration along Direction per unit of density, in m/s². Negative makes thick smoke "
+        "sink",
+        default=0.0, soft_min=-10.0, soft_max=10.0)
+    # 1: Density Buoyancy has its current sign (positive rises). Files from before had it the other
+    # way round and are converted when they load (ops.flip_density_buoyancy).
+    version: IntProperty(options={'HIDDEN'}, default=0)
 
 
 class PyroWind(PropertyGroup):
@@ -206,7 +210,9 @@ def _devices(self, context):
     items = []
     for i, (ident, name) in enumerate(engine.devices()):
         if ident.startswith("gpu:"):
-            items.append((ident, name, "Run the simulation on this graphics card", 'DESKTOP', int(ident[4:])))
+            items.append((ident, name, "Run the simulation on this graphics card. If the smoke outgrows it, "
+                          "the simulation carries on with the processor and the computer's RAM (much slower)",
+                          'DESKTOP', int(ident[4:])))
     items.append(('cpu', "CPU", "Run the simulation on the processor (much slower)", 'MEMORY', 100))
     _device_items = items
     return _device_items
@@ -278,7 +284,7 @@ class PyroSolver(PropertyGroup):
                             description="Smoke color from sources with Color on. Off, color isn't simulated at all")
     out_scatter: BoolProperty(
         name="Scatter", default=False,
-        description="Temperature blurred out (10 passes of a radius-2 mean filter), for shading explosions")
+        description="Temperature blurred out (15 passes of a radius-2 mean filter), for shading explosions")
     out_velocity: BoolProperty(name="Velocity", default=True, description="Needed for motion blur and for Pyro particles")
     # Kept as trim_velocity so files that already set it keep their choice.
     trim_velocity: BoolProperty(
@@ -418,7 +424,8 @@ class PyroObject(PropertyGroup):
             ('PARTICLES', "Particles", "A soft ball at every particle"),
             ('POINTS', "Geometry Nodes", "A soft ball at every point this object's Geometry Nodes make (its "
              "point cloud, or else its mesh's vertices). Uses the point attributes radius, velocity, density, "
-             "temperature, fuel, pressure and color when they exist"),
+             "temperature, fuel, pressure and color when they exist, and trail_start (where the point was a "
+             "frame ago) for its trail instead of the velocity"),
         ),
         default='VOLUME')
     thickness: FloatProperty(name="Thickness", description="Shell thickness", default=0.05, min=0.0001,

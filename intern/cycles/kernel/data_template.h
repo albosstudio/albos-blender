@@ -248,8 +248,8 @@ KERNEL_STRUCT_MEMBER(integrator, int, photon_max_bounce)
 KERNEL_STRUCT_MEMBER(integrator, int, photon_world)
 /* Albos build: some material has a Nested Priority above 0. */
 KERNEL_STRUCT_MEMBER(integrator, int, use_nested_dielectrics)
-/* Albos build: Caustics Mode Cached: one pass of photons serves the whole render. */
-KERNEL_STRUCT_MEMBER(integrator, int, photon_pad2)
+/* Albos build: glass light pass (glass_pass.h): some glass lets light into volumes inside it. */
+KERNEL_STRUCT_MEMBER(integrator, int, use_glass_light_volumes)
 KERNEL_STRUCT_MEMBER(integrator, int, pad1)
 
 KERNEL_STRUCT_MEMBER(integrator, float2, pixel_jitter)

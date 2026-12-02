@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "kernel/integrator/glass_pass.h"
 #include "kernel/integrator/guiding.h"
 #include "kernel/integrator/shade_volume.h"
 #include "kernel/integrator/surface_shader.h"
@@ -85,6 +86,34 @@ ccl_device_inline bool shadow_intersections_has_remaining(const uint packed_num_
 }
 
 #ifdef __TRANSPARENT_SHADOWS__
+/* Albos build: glass light pass (glass_pass.h). A shadow ray from a volume going through the
+ * glass around it: the glass's closures are needed for its color, which the small shadow shader
+ * data has no room for. Kept apart so other shadow rays don't pay for the bigger storage. */
+ccl_device_noinline Spectrum integrate_glass_light_shadow(KernelGlobals kg,
+                                                          IntegratorShadowState state,
+                                                          const ccl_private Ray *ray,
+                                                          const ccl_private Intersection *isect,
+                                                          ccl_private ShaderEvalResult &result)
+{
+  ShaderDataCausticsStorage glass_sd_storage;
+  ccl_private ShaderData *glass_sd = AS_SHADER_DATA(&glass_sd_storage);
+  shader_setup_from_ray(kg, glass_sd, ray, isect);
+
+  surface_shader_eval<KERNEL_FEATURE_NODE_MASK_SURFACE_SHADOW>(
+      kg, state, glass_sd, nullptr, PATH_RAY_VISIBILITY_TRANSMIT, PATH_RAY_FLAG_NONE, true);
+  if (glass_sd->flag & SD_CACHE_MISS) {
+    result = SHADER_EVAL_CACHE_MISS;
+    return zero_spectrum();
+  }
+
+#  ifdef __VOLUME__
+  volume_stack_enter_exit<true>(kg, state, glass_sd);
+#  endif
+
+  result = SHADER_EVAL_OK;
+  return surface_shader_glass_transmittance(glass_sd, true);
+}
+
 ccl_device_inline Spectrum
 integrate_transparent_surface_shadow(KernelGlobals kg,
                                      IntegratorShadowState state,
@@ -107,6 +136,14 @@ integrate_transparent_surface_shadow(KernelGlobals kg,
 
   Ray ray ccl_optional_struct_init;
   integrator_state_read_shadow_ray(state, &ray);
+
+  /* Albos build: glass around the volume the shadow ray comes from. */
+  if (kernel_data.integrator.use_glass_light_volumes &&
+      (INTEGRATOR_STATE(state, shadow_path, flag) & PATH_RAY_VOLUME_LIGHT) &&
+      glass_pass_volume_light(kg, intersection_get_shader(kg, &isect), isect.object, ray.P))
+  {
+    return integrate_glass_light_shadow(kg, state, &ray, &isect, result);
+  }
 
   shader_setup_from_ray(kg, shadow_sd, &ray, &isect);
 

@@ -25,6 +25,7 @@ def initialize_solver(ob):
     s.dissipation.value = 0.1
     s.density_diffusion.value = 0.001
     s.temperature_diffusion.value = 0.001
+    s.buoyancy.version = 1
     engine.setup_pyro_object(ob)
     ob.data.filepath = ""
 
@@ -161,7 +162,9 @@ class ALBOS_PYRO_OT_bake(Operator):
         if ob is not None:
             engine.show_frames(ob, s.output, s.first, s.done)
             ob.albos_pyro.solver.baked_frame = s.done
-            ob.albos_pyro.solver.status = f"Baking: frame {s.done} of {s.last}"
+            # The engine's note while it runs: that it moved to the CPU when the card filled up.
+            note = f" ({s.message})" if s.message and s.state == "running" else ""
+            ob.albos_pyro.solver.status = f"Baking: frame {s.done} of {s.last}{note}"
         return running
 
     def execute(self, context):
@@ -304,9 +307,32 @@ def convert_old_solvers():
     return converted
 
 
+def flip_density_buoyancy():
+    """Density Buoyancy used to be a downward pull (positive sank). It now goes along Direction
+    like Temperature Buoyancy (negative sinks): files from before get their values, and keyframes,
+    turned round once, so they simulate the same."""
+    path = engine.PYRO_PATH + "solver.buoyancy.density"
+    for ob in bpy.data.objects:
+        if not engine.is_solver(ob) or ob.library is not None:
+            continue
+        b = ob.albos_pyro.solver.buoyancy
+        if b.version >= 1:
+            continue
+        b.density = -b.density
+        for fc in engine._fcurves(ob):
+            if fc.data_path == path:
+                for k in fc.keyframe_points:
+                    k.co[1] = -k.co[1]
+                    k.handle_left[1] = -k.handle_left[1]
+                    k.handle_right[1] = -k.handle_right[1]
+                fc.update()
+        b.version = 1
+
+
 @persistent
 def on_load_post(*_args):
     convert_old_solvers()
+    flip_density_buoyancy()
 
 
 classes = (

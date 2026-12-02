@@ -86,6 +86,8 @@ class Shader : public Node {
   NODE_SOCKET_API(float, caustic_intensity)
   /* Albos build: nested dielectrics, 0 for none. */
   NODE_SOCKET_API(int, nested_priority)
+  /* Albos build: glass lets light into volumes inside it (glass_pass.h). */
+  NODE_SOCKET_API(bool, light_volumes_inside)
   NODE_SOCKET_API(VolumeSampling, volume_sampling_method)
   NODE_SOCKET_API(int, volume_interpolation_method)
   NODE_SOCKET_API(float, volume_step_rate)
