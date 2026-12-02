@@ -5,7 +5,8 @@
 /* Albos build: the Particle Solver node. Inside a Simulation Zone (it reads the zone's time step
  * itself), it moves points by one frame:
  * the Force field (gravity is a force node too), collisions between the particles (with friction,
- * for grains) and with a collider mesh. The heavy work is in geometry/intern/particle_solver.cc. */
+ * for grains) and with a collider mesh. Particles with a "lifetime" get older ("age") and are
+ * removed past it. The heavy work is in geometry/intern/particle_solver.cc. */
 
 #include <mutex>
 
@@ -270,6 +271,56 @@ static std::optional<float> zone_delta_time(const GeoNodeExecParams &params)
   return std::nullopt;
 }
 
+/* Lifetimes, as the Particle Source gives them: particles with a "lifetime" (in frames, 0 lives
+ * forever) get one frame older ("age") every step, and are removed once older than it. */
+static void age_particles(GeometrySet &geometry)
+{
+  PointCloud *pointcloud = geometry.get_pointcloud_for_write();
+  bke::MutableAttributeAccessor attributes = pointcloud->attributes_for_write();
+  const int n = pointcloud->totpoint;
+  Array<float> lifetime(n);
+  {
+    const bke::AttributeReader<float> reader = attributes.lookup<float>("lifetime",
+                                                                         bke::AttrDomain::Point);
+    if (!reader) {
+      return;
+    }
+    reader.varray.materialize(lifetime);
+  }
+  /* The age as a float, whatever type it was stored as. */
+  Array<float> age(n, 0.0f);
+  if (const bke::AttributeReader<float> reader = attributes.lookup<float>("age",
+                                                                          bke::AttrDomain::Point))
+  {
+    reader.varray.materialize(age);
+  }
+  threading::parallel_for(IndexRange(n), 4096, [&](const IndexRange range) {
+    for (const int i : range) {
+      age[i] += 1.0f;
+    }
+  });
+  attributes.remove("age");
+  attributes.add<float>("age",
+                        bke::AttrDomain::Point,
+                        bke::AttributeInitVArray(VArray<float>::from_span(age.as_span())));
+
+  IndexMaskMemory memory;
+  const IndexMask keep = IndexMask::from_predicate(IndexRange(n), memory, [&](const int i) {
+    return !(lifetime[i] > 0.0f && age[i] > lifetime[i]);
+  });
+  if (keep.size() == n) {
+    return;
+  }
+  PointCloud *kept = BKE_pointcloud_new_nomain(int(keep.size()));
+  bke::gather_attributes(pointcloud->attributes(),
+                         bke::AttrDomain::Point,
+                         bke::AttrDomain::Point,
+                         {},
+                         keep,
+                         kept->attributes_for_write());
+  geometry.replace_pointcloud(kept);
+}
+
 static void node_geo_exec(GeoNodeExecParams params)
 {
   GeometrySet geometry = params.extract_input<GeometrySet>("Geometry"_ustr);
@@ -392,6 +443,7 @@ static void node_geo_exec(GeoNodeExecParams params)
                             s);
   velocities.finish();
   pointcloud->tag_positions_changed();
+  age_particles(geometry);
 
   params.set_output("Geometry"_ustr, std::move(geometry));
 }

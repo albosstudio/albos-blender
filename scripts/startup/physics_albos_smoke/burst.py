@@ -514,6 +514,57 @@ def _signature(tree):
     return [(i.in_out, i.socket_type, i.name) for i in tree.interface.items_tree if i.item_type == 'SOCKET']
 
 
+def keep_users(tree):
+    """Before a group's inputs and outputs are remade (a newer version changed them): remembers
+    what every node using the group had, by socket name (values and links), and returns a function
+    that puts it back on the remade sockets. Without it those nodes lose all their settings."""
+    def value(s):
+        if not hasattr(s, "default_value"):
+            return None
+        v = s.default_value
+        return tuple(v) if hasattr(v, "__len__") and not isinstance(v, str) else v
+    saved = []
+    for owner in bpy.data.node_groups:
+        for node in owner.nodes:
+            if getattr(node, "node_tree", None) != tree:
+                continue
+            ins = {}
+            for s in node.inputs:
+                ins.setdefault(s.name, (s.type, value(s), [(l.from_node.name, l.from_socket.identifier)
+                                                           for l in s.links]))
+            outs = {}
+            for s in node.outputs:
+                outs.setdefault(s.name, [(l.to_node.name, l.to_socket.identifier) for l in s.links])
+            saved.append((owner, node.name, ins, outs))
+
+    def restore():
+        for owner, name, ins, outs in saved:
+            node = owner.nodes.get(name)
+            if node is None:
+                continue
+            for s in node.inputs:
+                if s.name not in ins:
+                    continue
+                kind, val, links = ins[s.name]
+                if val is not None and kind == s.type and hasattr(s, "default_value"):
+                    try:
+                        s.default_value = val
+                    except (TypeError, ValueError, AttributeError):
+                        pass
+                for other, ident in links:
+                    n = owner.nodes.get(other)
+                    sock = next((o for o in n.outputs if o.identifier == ident), None) if n else None
+                    if sock is not None:
+                        owner.links.new(sock, s)
+            for s in node.outputs:
+                for other, ident in outs.get(s.name, ()):
+                    n = owner.nodes.get(other)
+                    sock = next((i for i in n.inputs if i.identifier == ident), None) if n else None
+                    if sock is not None:
+                        owner.links.new(s, sock)
+    return restore
+
+
 def burst_group():
     """The Pyro Burst Source group: made if missing, rebuilt in place if an older version (its
     inputs are only remade when they changed, so nodes using it keep their links and values)."""
@@ -527,8 +578,10 @@ def burst_group():
     try:
         _interface(scratch)
         if _signature(tree) != _signature(scratch):
+            restore = keep_users(tree)
             tree.interface.clear()
             _interface(tree)
+            restore()
     finally:
         bpy.data.node_groups.remove(scratch)
     # Panels start closed, so the node isn't a wall of settings.

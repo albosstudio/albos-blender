@@ -16,7 +16,7 @@ import bpy
 from bpy.props import StringProperty
 from bpy.types import Menu, Operator
 
-VERSION = 3  # Raise when a group changes: files then get the new one.
+VERSION = 4  # Raise when a group changes: files then get the new one.
 _KEY = "albos_force"  # The group's name, stored on it (kept from the first version).
 _VERSION_KEY = "albos_force_version"
 
@@ -363,10 +363,8 @@ EMISSION = ("Single Frame", "Frame Range", "Continuous")
 
 
 def build_source(tree):
-    tree.description = ("Makes particles from a mesh (its surface or inside) or from points, and adds them "
-                        "to the particles so far. Use it inside the Simulation Zone, before the Particle Solver")
-    _socket(tree, "Particles", 'NodeSocketGeometry', "The particles so far: connect the Simulation Input's "
-            "Geometry")
+    tree.description = ("Makes new particles from a mesh (its surface or inside) or from points. Join them "
+                        "with the particles in the Simulation Zone (Join Geometry), before the Particle Solver")
     _socket(tree, "Source", 'NodeSocketGeometry', "The mesh or points to make particles from")
     _socket(tree, "Emit From", 'NodeSocketMenu', "Surface: on the mesh's faces. Volume: inside the (closed) "
             "mesh. Points: one particle on each point or vertex")
@@ -388,7 +386,8 @@ def build_source(tree):
     _socket(tree, "End Frame", 'NodeSocketInt', "Last frame to make particles on (Frame Range)", default=50,
             panel=p)
     p = _panel(tree, "Lifetime", closed=True)
-    _socket(tree, "Lifetime", 'NodeSocketInt', "How many frames each particle lives. 0 lives forever",
+    _socket(tree, "Lifetime", 'NodeSocketInt', "How many frames each particle lives (the Particle Solver "
+            "removes it after). 0 lives forever",
             default=0, lo=0, panel=p)
     _socket(tree, "Lifetime Randomness", 'NodeSocketFloat', "Makes some particles die sooner, by up to "
             "this much", default=0.0, lo=0.0, hi=1.0, subtype='FACTOR', panel=p)
@@ -407,8 +406,8 @@ def build_source(tree):
             "surface when emitting from it)", default=False, panel=p)
     _socket(tree, "Relax Iterations", 'NodeSocketInt', "More spreads them out more evenly, but is slower",
             default=10, lo=1, hi=100, panel=p)
-    _socket(tree, "Particles", 'NodeSocketGeometry', "The particles so far plus the new ones: connect to the "
-            "Particle Solver", in_out='OUTPUT')
+    _socket(tree, "Particles", 'NodeSocketGeometry', "The new particles (only on frames that emit): join them "
+            "with the Simulation Zone's particles", in_out='OUTPUT')
 
     b = _Tree(tree)
 
@@ -559,44 +558,19 @@ def build_source(tree):
                      G["Lifetime Randomness"], 16, 12)
     lifetime = b.math('MULTIPLY', G["Lifetime"], b.math('SUBTRACT', 1.0, shorter, 16, 11), 17, 11, label="Lifetime")
     with_life = b.store(with_age, "lifetime", 'FLOAT', lifetime, 17, 3)
-    # Ids carry on from the highest one so far, so every particle keeps its own.
-    last_id = b.node("GeometryNodeAttributeStatistic", 16, 14, data_type='FLOAT', domain='POINT',
-                     label="Highest Id So Far")
-    b.set(last_id.inputs["Geometry"], G["Particles"])
-    b.set(last_id.inputs["Attribute"], b.attribute("id", 'INT', 15, 15))
-    index = b.node("GeometryNodeInputIndex", 16, 16).outputs[0]
-    new_id = b.math('ADD', b.math('ADD', last_id.outputs["Max"], 1.0, 17, 14), index, 18, 14, label="New Id")
+    # A random id each, so every particle keeps its own (without needing the particles so far).
+    new_id = b.random('INT', 0, 2147483647, b.math('ADD', seed, 4.0, 16, 14), 17, 14, label="Random Id")
     with_id = b.store(with_life, "id", 'INT', new_id, 18, 3)
-
-    # ---- The particles so far: one frame older, removed past their lifetime ----
-    b.frame("Age the Particles So Far")
-    G = b.inp(12, -12)
-    older = b.store(G["Particles"], "age", 'FLOAT',
-                    b.math('ADD', b.attribute("age", 'FLOAT', 12, -13), 1.0, 13, -13), 14, -12)
-    life_now = b.attribute("lifetime", 'FLOAT', 13, -15)
-    dead = b.boolean('AND', b.compare('GREATER_THAN', life_now, 0.0, 14, -15).outputs[0],
-                     b.compare('GREATER_EQUAL', b.attribute("age", 'FLOAT', 13, -16), life_now, 14, -16).outputs[0],
-                     15, -15)
-    remove = b.node("GeometryNodeDeleteGeometry", 16, -12, domain='POINT', mode='ALL', label="Remove Dead Ones")
-    b.set(remove.inputs["Geometry"], older)
-    b.set(remove.inputs["Selection"], dead)
-
-    # ---- Together ----
-    b.frame("Old and New Together")
-    join = b.node("GeometryNodeJoinGeometry", 20, 0)
-    b.set(join.inputs[0], with_id)
-    b.set(join.inputs[0], remove.outputs[0])
     b.parent = None
     go = b.node("NodeGroupOutput", 22, 0)
-    b.set(go.inputs["Particles"], join.outputs[0])
+    b.set(go.inputs["Particles"], with_id)
     b.finish()
     from physics_albos_smoke.burst import _layout
     _layout(tree, [["When to Emit", "Source"],
                    ["Emit From Surface", "Emit From Volume", "Emit From Points"],
                    ["New Particles"],
                    ["Merge by Distance", "Relax (Spread Apart)"],
-                   ["New Particle Attributes", "Age the Particles So Far"],
-                   ["Old and New Together"]], go)
+                   ["New Particle Attributes"]], go)
 
     _menu_default(tree, "Emit From", "Surface")
     _menu_default(tree, "Emission", "Single Frame")
@@ -656,9 +630,12 @@ def _build(tree, name):
     try:
         _BUILDERS[name](scratch)
         if _interface_signature(tree) != _interface_signature(scratch):
+            from physics_albos_smoke.burst import keep_users
+            restore = keep_users(tree)
             tree.interface.clear()
             tree.nodes.clear()
             _BUILDERS[name](tree)
+            restore()
         else:
             for old, new in zip([i for i in tree.interface.items_tree if i.item_type == 'SOCKET'],
                                 [i for i in scratch.interface.items_tree if i.item_type == 'SOCKET']):
