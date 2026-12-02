@@ -16,7 +16,7 @@ from bpy.types import Operator
 from .particles import _Tree
 
 NAME = "Pyro Burst Source"
-VERSION = 3  # Raise when the group changes: files then get it rebuilt.
+VERSION = 4  # Raise when the group changes: files then get it rebuilt.
 _KEY = "albos_pyro_burst"
 
 
@@ -208,7 +208,7 @@ def _interface(tree):
     sock("Centers", 'NodeSocketGeometry', "Points where bursts go off, one burst each. Empty: one burst at "
          "the object's origin")
     sock("Seed", 'NodeSocketInt', "A different burst for each seed", default=0)
-    p = iface.new_panel("Shape")
+    p = iface.new_panel("Shape", default_closed=True)
     sock("Type", 'NodeSocketMenu', "Aerial: trails shoot out all around. Ground: only upwards, and nothing "
          "below the burst centre", panel=p)
     sock("Size", 'NodeSocketFloat', "How far the longest trails reach from the centre when the burst is done",
@@ -225,7 +225,7 @@ def _interface(tree):
     sock("Point Separation", 'NodeSocketFloat', "Distance between the points that fill the trails. About the "
          "Pyro voxel size or a little less. Smaller makes many more points", default=0.04, lo=0.001,
          subtype='DISTANCE', panel=p)
-    p = iface.new_panel("Timing")
+    p = iface.new_panel("Timing", default_closed=True)
     sock("Start Frame", 'NodeSocketFloat', "When the burst goes off", default=1.0, panel=p)
     sock("Duration", 'NodeSocketFloat', "How many frames the burst expands and emits for", default=8.0,
          lo=0.1, panel=p)
@@ -235,7 +235,7 @@ def _interface(tree):
          "shoots out fast and then slows", default=3.0, lo=1.0, hi=10.0, panel=p)
     sock("Stagger", 'NodeSocketFloat', "With several centers: each burst goes off up to this many frames "
          "later than Start Frame, at random", default=0.0, lo=0.0, panel=p)
-    p = iface.new_panel("Emission")
+    p = iface.new_panel("Emission", default_closed=True)
     sock("Density", 'NodeSocketFloat', "Smoke made (times the source's Density)", default=1.0, lo=0.0, panel=p)
     sock("Temperature", 'NodeSocketFloat', "Heat (times the source's Temperature)", default=1.0, lo=0.0,
          panel=p)
@@ -531,6 +531,10 @@ def burst_group():
             _interface(tree)
     finally:
         bpy.data.node_groups.remove(scratch)
+    # Panels start closed, so the node isn't a wall of settings.
+    for item in tree.interface.items_tree:
+        if item.item_type == 'PANEL':
+            item.default_closed = True
     tree.nodes.clear()
     _nodes(tree)
     tree.description = ("Makes an explosion's source points: trails of points shooting out from burst centers, expanding "

@@ -42,7 +42,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("Particles (points) to move by one frame: their position, velocity and radius");
   b.add_output<decl::Geometry>("Geometry"_ustr).propagate_all_geometry().align_with_previous();
   {
-    auto &panel = b.add_panel("Solver"_ustr);
+    auto &panel = b.add_panel("Solver"_ustr).default_closed(true);
     panel.add_input<decl::Float>("Time Scale"_ustr)
         .default_value(1.0f)
         .min(0.0f)
@@ -56,7 +56,7 @@ static void node_declare(NodeDeclarationBuilder &b)
                      "automatically (up to 4 times this)");
   }
   {
-    auto &panel = b.add_panel("Particles"_ustr);
+    auto &panel = b.add_panel("Particles"_ustr).default_closed(true);
     panel.add_input<decl::Bool>("Activation"_ustr)
         .default_value(true)
         .evaluated_geometry_field({0})
@@ -71,7 +71,7 @@ static void node_declare(NodeDeclarationBuilder &b)
                      "a field). 0 keeps each particle's own radius");
   }
   {
-    auto &panel = b.add_panel("Forces"_ustr);
+    auto &panel = b.add_panel("Forces"_ustr).default_closed(true);
     panel.add_input<decl::Vector>("Force"_ustr)
         .subtype(PROP_ACCELERATION)
         .hide_value()
@@ -85,7 +85,7 @@ static void node_declare(NodeDeclarationBuilder &b)
                      "particles settle at a top speed (the force divided by this)");
   }
   {
-    auto &panel = b.add_panel("Particle Collisions"_ustr);
+    auto &panel = b.add_panel("Particle Collisions"_ustr).default_closed(true);
     panel.add_input<decl::Bool>("Self Collision"_ustr)
         .default_value(true)
         .description("Particles bump into each other instead of passing through");
@@ -101,7 +101,7 @@ static void node_declare(NodeDeclarationBuilder &b)
                      "piles stay put). Used when higher than Friction");
   }
   {
-    auto &panel = b.add_panel("Colliders"_ustr);
+    auto &panel = b.add_panel("Colliders"_ustr).default_closed(true);
     panel.add_input<decl::Geometry>("Collider"_ustr)
         .supported_type(GeometryComponent::Type::Mesh)
         .description("Meshes the particles bounce off and rest on. When they move, they push "

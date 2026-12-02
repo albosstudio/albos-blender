@@ -16,7 +16,7 @@ import bpy
 from bpy.props import StringProperty
 from bpy.types import Menu, Operator
 
-VERSION = 2  # Raise when a group changes: files then get the new one.
+VERSION = 3  # Raise when a group changes: files then get the new one.
 _KEY = "albos_force"  # The group's name, stored on it (kept from the first version).
 _VERSION_KEY = "albos_force_version"
 
@@ -28,15 +28,36 @@ class _Tree:
         self.tree = tree
         self.nodes = tree.nodes
         self.links = tree.links
+        self.parent = None  # Frame new nodes go in.
 
     def node(self, idname, x, y, label="", **props):
         n = self.nodes.new(idname)
+        if self.parent is not None:
+            n.parent = self.parent
         n.location = (x * 200.0, y * -170.0)
         if label:
             n.label = label
         for k, v in props.items():
             setattr(n, k, v)
         return n
+
+    def frame(self, label):
+        """A labelled frame; the nodes made after it go in it."""
+        f = self.nodes.new("NodeFrame")
+        f.label = label
+        f.label_size = 16
+        self.parent = f
+        return f
+
+    def inp(self, x, y):
+        """A Group Input node; finish() hides the outputs it doesn't use."""
+        return self.node("NodeGroupInput", x, y).outputs
+
+    def finish(self):
+        for n in self.nodes:
+            if n.bl_idname == "NodeGroupInput":
+                for s in n.outputs:
+                    s.hide = not s.is_linked
 
     def set(self, socket, value):
         """Links an output socket to an input, or sets the input's value."""
@@ -353,14 +374,14 @@ def build_source(tree):
             subtype='DISTANCE')
     _socket(tree, "Radius Randomness", 'NodeSocketFloat', "Makes some particles smaller, up to this much",
             default=0.0, lo=0.0, hi=1.0, subtype='FACTOR')
-    p = _panel(tree, "Distribution")
+    p = _panel(tree, "Distribution", closed=True)
     _socket(tree, "Density", 'NodeSocketFloat', "How many particles per square metre (Surface) or cubic "
             "metre (Volume). On a surface, particles never overlap, which can make fewer", default=1000.0,
             lo=0.0, panel=p)
     _socket(tree, "Packed Grid", 'NodeSocketBool', "Volume: fill the inside with particles side by side, one "
             "diameter apart (instead of Density)", default=False, panel=p)
     _socket(tree, "Seed", 'NodeSocketInt', "A different random layout for each seed", default=0, panel=p)
-    p = _panel(tree, "Emission")
+    p = _panel(tree, "Emission", closed=True)
     _socket(tree, "Emission", 'NodeSocketMenu', "Single Frame: once, on the Start Frame. Frame Range: every "
             "frame from Start to End. Continuous: every frame from Start on", panel=p)
     _socket(tree, "Start Frame", 'NodeSocketInt', "First frame to make particles on", default=1, panel=p)
@@ -371,7 +392,7 @@ def build_source(tree):
             default=0, lo=0, panel=p)
     _socket(tree, "Lifetime Randomness", 'NodeSocketFloat', "Makes some particles die sooner, by up to "
             "this much", default=0.0, lo=0.0, hi=1.0, subtype='FACTOR', panel=p)
-    p = _panel(tree, "Velocity")
+    p = _panel(tree, "Velocity", closed=True)
     _socket(tree, "Velocity", 'NodeSocketVector', "Starting speed and direction", default=(0.0, 0.0, 0.0),
             subtype='VELOCITY', panel=p)
     _socket(tree, "Normal Velocity", 'NodeSocketFloat', "Surface: starting speed straight out of the surface",
@@ -390,155 +411,192 @@ def build_source(tree):
             "Particle Solver", in_out='OUTPUT')
 
     b = _Tree(tree)
-    gi = b.node("NodeGroupInput", -8, 0)
-    go = b.node("NodeGroupOutput", 22, 0)
-    G = gi.outputs
 
-    # When to emit.
-    frame = b.node("GeometryNodeInputSceneTime", -6, -6).outputs["Frame"]
-    seed = b.math('ADD', G["Seed"], b.math('MULTIPLY', frame, 7.0, -5, -5), -4, -5, label="Seed + Frame")
-    after_start = b.compare('GREATER_EQUAL', frame, b.math('SUBTRACT', G["Start Frame"], 0.5, -5, -8), -4, -8)
-    before_end = b.compare('LESS_EQUAL', frame, b.math('ADD', G["End Frame"], 0.5, -5, -9), -4, -9)
-    on_start = b.compare('EQUAL', frame, G["Start Frame"], -4, -7)
+    # ---- When to emit ----
+    b.frame("When to Emit")
+    G = b.inp(-14, -10)
+    frame = b.node("GeometryNodeInputSceneTime", -14, -12).outputs["Frame"]
+    after_start = b.compare('GREATER_EQUAL', frame, b.math('SUBTRACT', G["Start Frame"], 0.5, -13, -10), -12, -10)
+    before_end = b.compare('LESS_EQUAL', frame, b.math('ADD', G["End Frame"], 0.5, -13, -11), -12, -11)
+    on_start = b.compare('EQUAL', frame, G["Start Frame"], -12, -9)
     on_start.inputs["Epsilon"].default_value = 0.5
-    when = b.menu_switch('BOOLEAN', G["Emission"], EMISSION, -3, -8, label="Emit Now?")
+    when = b.menu_switch('BOOLEAN', G["Emission"], EMISSION, -10, -10, label="Emit Now?")
     b.set(when.inputs[1], on_start.outputs[0])
-    b.set(when.inputs[2], b.boolean('AND', after_start.outputs[0], before_end.outputs[0], -3, -10))
+    b.set(when.inputs[2], b.boolean('AND', after_start.outputs[0], before_end.outputs[0], -11, -11))
     b.set(when.inputs[3], after_start.outputs[0])
+    # A different random layout every frame.
+    seed = b.math('ADD', G["Seed"], b.math('MULTIPLY', frame, 7.0, -13, -13), -12, -13, label="Seed + Frame")
 
-    source = b.node("GeometryNodeRealizeInstances", -6, 2)
+    # ---- The source mesh or points ----
+    b.frame("Source")
+    G = b.inp(-14, 0)
+    source = b.node("GeometryNodeRealizeInstances", -13, 0)
     b.set(source.inputs["Geometry"], G["Source"])
     src = source.outputs[0]
-    diameter = b.math('MULTIPLY', G["Radius"], 2.0, -5, 4, label="Diameter")
+    diameter = b.math('MULTIPLY', G["Radius"], 2.0, -13, 1, label="Diameter")
 
-    # Surface: never closer than a diameter; velocity out of the faces.
-    faces = b.node("GeometryNodeDistributePointsOnFaces", -4, 1, distribute_method='POISSON')
+    # ---- Surface: never closer than a diameter, moving out of the faces ----
+    b.frame("Emit From Surface")
+    G = b.inp(-10, 2)
+    faces = b.node("GeometryNodeDistributePointsOnFaces", -9, 1, distribute_method='POISSON')
     b.set(faces.inputs["Mesh"], src)
     b.set(faces.inputs["Distance Min"], diameter)
     b.set(faces.inputs["Density Max"], G["Density"])
     b.set(faces.inputs["Seed"], seed)
     surface_pts = b.store(faces.outputs["Points"], "velocity", 'FLOAT_VECTOR',
-                          b.vmath('SCALE', faces.outputs["Normal"], G["Normal Velocity"], -3, 2), -2, 1)
+                          b.vmath('SCALE', faces.outputs["Normal"], G["Normal Velocity"], -8, 2), -7, 1)
 
-    # Volume: random by Density, or a packed grid.
-    to_volume = b.node("GeometryNodeMeshToVolume", -4, 4)
+    # ---- Volume: at random by Density, or packed side by side ----
+    b.frame("Emit From Volume")
+    G = b.inp(-10, 5)
+    to_volume = b.node("GeometryNodeMeshToVolume", -9, 4)
     b.set(to_volume.inputs["Mesh"], src)
     to_volume.inputs["Resolution Mode"].default_value = "Size"
-    voxel = b.math('MAXIMUM', G["Radius"], 0.001, -5, 5)
+    voxel = b.math('MAXIMUM', G["Radius"], 0.001, -10, 4, label="Voxel Size")
     b.set(to_volume.inputs["Voxel Size"], voxel)
     # A thin fade-in from the surface: the inside is filled evenly (a thick one thins it out).
     b.set(to_volume.inputs["Interior Band Width"], voxel)
-    rand_vol = b.node("GeometryNodeDistributePointsInVolume", -3, 4)
+    rand_vol = b.node("GeometryNodeDistributePointsInVolume", -8, 4, label="At Random")
     b.set(rand_vol.inputs["Volume"], to_volume.outputs[0])
     rand_vol.inputs["Mode"].default_value = "Random"
     b.set(rand_vol.inputs["Density"], G["Density"])
     b.set(rand_vol.inputs["Seed"], seed)
-    grid_vol = b.node("GeometryNodeDistributePointsInVolume", -3, 6)
+    grid_vol = b.node("GeometryNodeDistributePointsInVolume", -8, 6, label="Packed Grid")
     b.set(grid_vol.inputs["Volume"], to_volume.outputs[0])
     grid_vol.inputs["Mode"].default_value = "Grid"
-    spacing = b.node("ShaderNodeCombineXYZ", -4, 7)
+    spacing = b.node("ShaderNodeCombineXYZ", -9, 7, label="One Diameter Apart")
     for axis in "XYZ":
         b.set(spacing.inputs[axis], diameter)
     b.set(grid_vol.inputs["Spacing"], spacing.outputs[0])
     grid_vol.inputs["Threshold"].default_value = 0.1
-    volume_pts = b.switch('GEOMETRY', G["Packed Grid"], rand_vol.outputs[0], grid_vol.outputs[0], -2, 5)
+    volume_pts = b.switch('GEOMETRY', G["Packed Grid"], rand_vol.outputs[0], grid_vol.outputs[0], -7, 5)
 
-    # Points: the source's points and vertices.
-    parts = b.node("GeometryNodeSeparateComponents", -4, 8)
+    # ---- Points: the source's points and vertices ----
+    b.frame("Emit From Points")
+    parts = b.node("GeometryNodeSeparateComponents", -9, 8)
     b.set(parts.inputs[0], src)
-    verts = b.node("GeometryNodeMeshToPoints", -3, 8, mode='VERTICES')
+    verts = b.node("GeometryNodeMeshToPoints", -8, 8, mode='VERTICES')
     b.set(verts.inputs["Mesh"], parts.outputs["Mesh"])
-    point_join = b.node("GeometryNodeJoinGeometry", -2, 8)
+    point_join = b.node("GeometryNodeJoinGeometry", -7, 8)
     b.set(point_join.inputs[0], parts.outputs["Point Cloud"])
     b.set(point_join.inputs[0], verts.outputs[0])
 
-    emit_from = b.menu_switch('GEOMETRY', G["Emit From"], EMIT_FROM, -1, 3, label="Emit From")
+    # ---- Pick one, only on frames that emit ----
+    b.frame("New Particles")
+    G = b.inp(-6, 0)
+    emit_from = b.menu_switch('GEOMETRY', G["Emit From"], EMIT_FROM, -5, 3, label="Emit From")
     b.set(emit_from.inputs[1], surface_pts)
     b.set(emit_from.inputs[2], volume_pts)
     b.set(emit_from.inputs[3], point_join.outputs[0])
     on_surface = emit_from.outputs["Surface"]
-    new = b.switch('GEOMETRY', when.outputs[0], None, emit_from.outputs[0], 0, 3, label="Only When Emitting")
-
-    # Radius.
-    shrink = b.math('MULTIPLY', b.random('FLOAT', 0.0, 1.0, b.math('ADD', seed, 1.0, 0, 6), 1, 6),
-                    G["Radius Randomness"], 2, 6)
-    radius = b.node("GeometryNodeSetPointRadius", 3, 3)
+    new = b.switch('GEOMETRY', when.outputs[0], None, emit_from.outputs[0], -4, 3, label="Only When Emitting")
+    # Radius, some smaller by Radius Randomness.
+    shrink = b.math('MULTIPLY', b.random('FLOAT', 0.0, 1.0, b.math('ADD', seed, 1.0, -5, 6), -4, 6),
+                    G["Radius Randomness"], -3, 6)
+    radius = b.node("GeometryNodeSetPointRadius", -3, 3)
     b.set(radius.inputs["Points"], new)
-    b.set(radius.inputs["Radius"], b.math('MULTIPLY', G["Radius"], b.math('SUBTRACT', 1.0, shrink, 3, 6), 4, 6))
+    b.set(radius.inputs["Radius"], b.math('MULTIPLY', G["Radius"], b.math('SUBTRACT', 1.0, shrink, -2, 6), -2, 5))
 
-    # Cleanup: merge, then relax (pushed apart from the nearest particle, back onto the surface).
-    merge = b.node("GeometryNodeMergeByDistance", 5, 4)
+    # ---- Cleanup: merge particles that are too close ----
+    b.frame("Merge by Distance")
+    G = b.inp(-1, 1)
+    merge = b.node("GeometryNodeMergeByDistance", 0, 4)
     b.set(merge.inputs["Geometry"], radius.outputs[0])
     b.set(merge.inputs["Distance"], G["Merge Distance"])
-    merged = b.switch('GEOMETRY', G["Merge by Distance"], radius.outputs[0], merge.outputs[0], 6, 3)
-    rin = b.node("GeometryNodeRepeatInput", 7, 6)
-    rout = b.node("GeometryNodeRepeatOutput", 14, 6)
+    merged = b.switch('GEOMETRY', G["Merge by Distance"], radius.outputs[0], merge.outputs[0], 1, 3)
+
+    # ---- Cleanup: push each particle off its nearest one, back onto the surface ----
+    b.frame("Relax (Spread Apart)")
+    G = b.inp(2, 1)
+    rin = b.node("GeometryNodeRepeatInput", 3, 6)
+    rout = b.node("GeometryNodeRepeatOutput", 10, 6)
     rin.pair_with_output(rout)
     b.set(rin.inputs["Iterations"], G["Relax Iterations"])
     b.set(rin.inputs["Geometry"], merged)
-    pos = b.node("GeometryNodeInputPosition", 7, 8).outputs[0]
-    nearest = b.node("GeometryNodeIndexOfNearest", 8, 8)
+    pos = b.node("GeometryNodeInputPosition", 3, 8).outputs[0]
+    nearest = b.node("GeometryNodeIndexOfNearest", 4, 8)
     b.set(nearest.inputs["Position"], pos)
-    other_pos = b.node("GeometryNodeSampleIndex", 9, 8, data_type='FLOAT_VECTOR', domain='POINT')
+    other_pos = b.node("GeometryNodeSampleIndex", 5, 8, data_type='FLOAT_VECTOR', domain='POINT',
+                       label="Nearest Position")
     b.set(other_pos.inputs["Geometry"], rin.outputs["Geometry"])
     b.set(other_pos.inputs["Value"], pos)
     b.set(other_pos.inputs["Index"], nearest.outputs["Index"])
-    own_r = b.node("GeometryNodeInputRadius", 8, 10).outputs[0]
-    other_r = b.node("GeometryNodeSampleIndex", 9, 10, data_type='FLOAT', domain='POINT')
+    own_r = b.node("GeometryNodeInputRadius", 4, 10).outputs[0]
+    other_r = b.node("GeometryNodeSampleIndex", 5, 10, data_type='FLOAT', domain='POINT', label="Nearest Radius")
     b.set(other_r.inputs["Geometry"], rin.outputs["Geometry"])
     b.set(other_r.inputs["Value"], own_r)
     b.set(other_r.inputs["Index"], nearest.outputs["Index"])
-    apart = b.vmath('SUBTRACT', pos, other_pos.outputs[0], 10, 8)
-    overlap = b.math('MAXIMUM', b.math('SUBTRACT', b.math('ADD', own_r, other_r.outputs[0], 10, 10),
-                                       b.vmath('LENGTH', apart, x=10, y=9), 11, 10), 0.0, 11, 9)
-    push = b.vmath('SCALE', b.vmath('NORMALIZE', apart, x=11, y=8), b.math('MULTIPLY', overlap, 0.5, 12, 9), 12, 8)
-    spread = b.node("GeometryNodeSetPosition", 12, 6)
+    apart = b.vmath('SUBTRACT', pos, other_pos.outputs[0], 6, 8)
+    overlap = b.math('MAXIMUM', b.math('SUBTRACT', b.math('ADD', own_r, other_r.outputs[0], 6, 10),
+                                       b.vmath('LENGTH', apart, x=6, y=9), 7, 10), 0.0, 7, 9, label="Overlap")
+    push = b.vmath('SCALE', b.vmath('NORMALIZE', apart, x=7, y=8), b.math('MULTIPLY', overlap, 0.5, 8, 9), 8, 8,
+                   label="Push Half the Overlap")
+    spread = b.node("GeometryNodeSetPosition", 8, 6)
     b.set(spread.inputs["Geometry"], rin.outputs["Geometry"])
     b.set(spread.inputs["Selection"], nearest.outputs["Has Neighbor"])
     b.set(spread.inputs["Offset"], push)
-    onto = b.node("GeometryNodeSampleNearestSurface", 12, 11, data_type='FLOAT_VECTOR')
+    onto = b.node("GeometryNodeSampleNearestSurface", 8, 11, data_type='FLOAT_VECTOR')
     b.set(onto.inputs["Mesh"], src)
     b.set(onto.inputs["Value"], pos)
     b.set(onto.inputs["Sample Position"], pos)
-    back = b.node("GeometryNodeSetPosition", 13, 6, label="Back onto the Surface")
+    back = b.node("GeometryNodeSetPosition", 9, 6, label="Back onto the Surface")
     b.set(back.inputs["Geometry"], spread.outputs[0])
     b.set(back.inputs["Selection"], on_surface)
     b.set(back.inputs["Position"], onto.outputs["Value"])
     b.set(rout.inputs["Geometry"], back.outputs[0])
-    relaxed = b.switch('GEOMETRY', G["Relax"], merged, rout.outputs["Geometry"], 15, 3)
+    relaxed = b.switch('GEOMETRY', G["Relax"], merged, rout.outputs["Geometry"], 11, 3)
 
-    # The new particles' attributes: velocity, age, lifetime, id.
-    rand_dir = b.random('FLOAT_VECTOR', (-1.0, -1.0, -1.0), (1.0, 1.0, 1.0), b.math('ADD', seed, 2.0, 14, 9), 15, 9)
-    velocity = b.vmath('ADD', b.vmath('ADD', b.attribute("velocity", 'FLOAT_VECTOR', 14, 8), G["Velocity"], 15, 8),
-                       b.vmath('SCALE', rand_dir, G["Random Velocity"], 16, 9), 16, 8)
-    with_vel = b.store(relaxed, "velocity", 'FLOAT_VECTOR', velocity, 16, 3)
-    with_age = b.store(with_vel, "age", 'FLOAT', 0.0, 17, 3)
-    shorter = b.math('MULTIPLY', b.random('FLOAT', 0.0, 1.0, b.math('ADD', seed, 3.0, 16, 12), 17, 12),
-                     G["Lifetime Randomness"], 18, 12)
-    lifetime = b.math('MULTIPLY', G["Lifetime"], b.math('SUBTRACT', 1.0, shorter, 18, 11), 19, 11)
-    with_life = b.store(with_age, "lifetime", 'FLOAT', lifetime, 18, 3)
-    last_id = b.node("GeometryNodeAttributeStatistic", 18, 14, data_type='FLOAT', domain='POINT')
+    # ---- The new particles' attributes: velocity, age, lifetime and id ----
+    b.frame("New Particle Attributes")
+    G = b.inp(12, 8)
+    rand_dir = b.random('FLOAT_VECTOR', (-1.0, -1.0, -1.0), (1.0, 1.0, 1.0), b.math('ADD', seed, 2.0, 12, 9), 13, 9,
+                        label="Random Direction")
+    velocity = b.vmath('ADD', b.vmath('ADD', b.attribute("velocity", 'FLOAT_VECTOR', 12, 8), G["Velocity"], 13, 8),
+                       b.vmath('SCALE', rand_dir, G["Random Velocity"], 14, 9), 14, 8, label="Velocity")
+    with_vel = b.store(relaxed, "velocity", 'FLOAT_VECTOR', velocity, 15, 3)
+    with_age = b.store(with_vel, "age", 'FLOAT', 0.0, 16, 3)
+    shorter = b.math('MULTIPLY', b.random('FLOAT', 0.0, 1.0, b.math('ADD', seed, 3.0, 14, 12), 15, 12),
+                     G["Lifetime Randomness"], 16, 12)
+    lifetime = b.math('MULTIPLY', G["Lifetime"], b.math('SUBTRACT', 1.0, shorter, 16, 11), 17, 11, label="Lifetime")
+    with_life = b.store(with_age, "lifetime", 'FLOAT', lifetime, 17, 3)
+    # Ids carry on from the highest one so far, so every particle keeps its own.
+    last_id = b.node("GeometryNodeAttributeStatistic", 16, 14, data_type='FLOAT', domain='POINT',
+                     label="Highest Id So Far")
     b.set(last_id.inputs["Geometry"], G["Particles"])
-    b.set(last_id.inputs["Attribute"], b.attribute("id", 'INT', 17, 15))
-    index = b.node("GeometryNodeInputIndex", 18, 16).outputs[0]
-    new_id = b.math('ADD', b.math('ADD', last_id.outputs["Max"], 1.0, 19, 14), index, 20, 14)
-    with_id = b.store(with_life, "id", 'INT', new_id, 19, 3)
+    b.set(last_id.inputs["Attribute"], b.attribute("id", 'INT', 15, 15))
+    index = b.node("GeometryNodeInputIndex", 16, 16).outputs[0]
+    new_id = b.math('ADD', b.math('ADD', last_id.outputs["Max"], 1.0, 17, 14), index, 18, 14, label="New Id")
+    with_id = b.store(with_life, "id", 'INT', new_id, 18, 3)
 
-    # The particles so far: one frame older; past their lifetime, removed.
+    # ---- The particles so far: one frame older, removed past their lifetime ----
+    b.frame("Age the Particles So Far")
+    G = b.inp(12, -12)
     older = b.store(G["Particles"], "age", 'FLOAT',
-                    b.math('ADD', b.attribute("age", 'FLOAT', -6, -13), 1.0, -5, -13), -4, -12)
-    life_now = b.attribute("lifetime", 'FLOAT', -4, -15)
-    dead = b.boolean('AND', b.compare('GREATER_THAN', life_now, 0.0, -3, -15).outputs[0],
-                     b.compare('GREATER_EQUAL', b.attribute("age", 'FLOAT', -4, -16), life_now, -3, -16).outputs[0],
-                     -2, -15)
-    remove = b.node("GeometryNodeDeleteGeometry", -1, -12, domain='POINT', mode='ALL')
+                    b.math('ADD', b.attribute("age", 'FLOAT', 12, -13), 1.0, 13, -13), 14, -12)
+    life_now = b.attribute("lifetime", 'FLOAT', 13, -15)
+    dead = b.boolean('AND', b.compare('GREATER_THAN', life_now, 0.0, 14, -15).outputs[0],
+                     b.compare('GREATER_EQUAL', b.attribute("age", 'FLOAT', 13, -16), life_now, 14, -16).outputs[0],
+                     15, -15)
+    remove = b.node("GeometryNodeDeleteGeometry", 16, -12, domain='POINT', mode='ALL', label="Remove Dead Ones")
     b.set(remove.inputs["Geometry"], older)
     b.set(remove.inputs["Selection"], dead)
 
-    join = b.node("GeometryNodeJoinGeometry", 21, 0)
+    # ---- Together ----
+    b.frame("Old and New Together")
+    join = b.node("GeometryNodeJoinGeometry", 20, 0)
     b.set(join.inputs[0], with_id)
     b.set(join.inputs[0], remove.outputs[0])
+    b.parent = None
+    go = b.node("NodeGroupOutput", 22, 0)
     b.set(go.inputs["Particles"], join.outputs[0])
+    b.finish()
+    from physics_albos_smoke.burst import _layout
+    _layout(tree, [["When to Emit", "Source"],
+                   ["Emit From Surface", "Emit From Volume", "Emit From Points"],
+                   ["New Particles"],
+                   ["Merge by Distance", "Relax (Spread Apart)"],
+                   ["New Particle Attributes", "Age the Particles So Far"],
+                   ["Old and New Together"]], go)
 
     _menu_default(tree, "Emit From", "Surface")
     _menu_default(tree, "Emission", "Single Frame")
@@ -611,6 +669,10 @@ def _build(tree, name):
                             setattr(old, attr, getattr(new, attr))
                         except (TypeError, AttributeError):
                             pass
+            # Panels open or closed as in the new version.
+            for old, new in zip([i for i in tree.interface.items_tree if i.item_type == 'PANEL'],
+                                [i for i in scratch.interface.items_tree if i.item_type == 'PANEL']):
+                old.default_closed = new.default_closed
             _build_nodes_only(tree, name)
     finally:
         bpy.data.node_groups.remove(scratch)
