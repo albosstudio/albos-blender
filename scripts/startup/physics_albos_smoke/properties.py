@@ -209,10 +209,11 @@ def _devices(self, context):
     global _device_items
     items = []
     for i, (ident, name) in enumerate(engine.devices()):
-        if ident.startswith("gpu:"):
+        # NVIDIA cards are gpu:N, AMD cards amd:N (numbered from 50 in the menu).
+        if ident.startswith(("gpu:", "amd:")):
             items.append((ident, name, "Run the simulation on this graphics card. If the smoke outgrows it, "
                           "the simulation carries on with the processor and the computer's RAM (much slower)",
-                          'DESKTOP', int(ident[4:])))
+                          'DESKTOP', int(ident[4:]) + (50 if ident.startswith("amd:") else 0)))
     items.append(('cpu', "CPU", "Run the simulation on the processor (much slower)", 'MEMORY', 100))
     _device_items = items
     return _device_items
