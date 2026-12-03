@@ -64,6 +64,8 @@ void HIPDeviceKernels::load_raytrace(HIPDevice *device, hipModule_t hip_module)
   load_kernel(device, hip_module, DEVICE_KERNEL_INTEGRATOR_INTERSECT_MNEE);
 
   load_kernel(device, hip_module, DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE);
+  /* Albos build: photon caustics trace rays too (kernel/device/hiprt/kernel.cpp). */
+  load_kernel(device, hip_module, DEVICE_KERNEL_PHOTON_TRACE);
 }
 
 const HIPDeviceKernel &HIPDeviceKernels::get(DeviceKernel kernel) const

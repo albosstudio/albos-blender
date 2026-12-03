@@ -25,6 +25,7 @@
 #  include "kernel/integrator/intersect_shadow.h"
 #  include "kernel/integrator/intersect_subsurface.h"
 #  include "kernel/integrator/intersect_volume_stack.h"
+#  include "kernel/integrator/photon_trace.h"
 #  include "kernel/integrator/shade_surface.h"
 
 ccl_gpu_kernel_threads(GPU_HIPRT_KERNEL_BLOCK_NUM_THREADS)
@@ -133,6 +134,30 @@ ccl_gpu_kernel_threads(GPU_HIPRT_KERNEL_BLOCK_NUM_THREADS)
     HIPRT_INIT_KERNEL_GLOBAL()
     const int state = (path_index_array) ? path_index_array[global_index] : global_index;
     ccl_gpu_kernel_call(integrator_intersect_mnee(kg, state));
+  }
+}
+ccl_gpu_kernel_postfix
+/* Albos build: photon caustics. Photons trace rays, so with HIP RT their kernel comes from here,
+ * with the other kernels that trace rays (see device_kernel_has_intersection). */
+ccl_gpu_kernel_threads(GPU_HIPRT_KERNEL_BLOCK_NUM_THREADS)
+    ccl_gpu_kernel_signature(photon_trace,
+                             const ccl_global int *path_index_array,
+                             ccl_global float *render_buffer,
+                             const int work_size,
+                             const int num_photons,
+                             const int pass,
+                             const int photon_start,
+                             ccl_global hiprtGlobalStackBuffer stack_buffer)
+{
+  const int global_index = ccl_gpu_global_id_x();
+  if (global_index < work_size) {
+    HIPRT_INIT_KERNEL_GLOBAL()
+    const int i = photon_start + global_index;
+    if (i < num_photons) {
+      ccl_gpu_kernel_call(
+          photon_trace<KERNEL_FEATURE_NODE_MASK_SURFACE & ~KERNEL_FEATURE_NODE_RAYTRACE>(
+              kg, global_index, i, num_photons, pass));
+    }
   }
 }
 ccl_gpu_kernel_postfix

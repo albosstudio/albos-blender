@@ -1848,6 +1848,9 @@ class CyclesPreferences(bpy.types.AddonPreferences):
 
     devices: CollectionProperty(type=CyclesDeviceSettings)
 
+    # Albos build: set once the graphics cards were picked on the first start (pick_gpu_once).
+    albos_gpu_picked: BoolProperty(options={'HIDDEN'}, default=False)
+
     peer_memory: BoolProperty(
         name="Distribute memory across devices",
         description="Make more room for large scenes to fit by distributing memory across interconnected devices (e.g. via NVLink) rather than duplicating it",

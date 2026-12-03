@@ -135,6 +135,32 @@ classes = (
 cli_commands = []
 
 
+def pick_gpu_once():
+    """Albos build: the first time the build starts, render on the graphics cards there are:
+    NVIDIA (OptiX), else AMD (HIP), else Intel (oneAPI), so AMD and Intel cards don't silently
+    fall back to the CPU. Done once: choices made in the preferences afterwards are kept."""
+    try:
+        prefs = bpy.context.preferences.addons[__package__].preferences
+    except (KeyError, AttributeError):
+        return None
+    if prefs.albos_gpu_picked:
+        return None
+    for kind in ('OPTIX', 'HIP', 'ONEAPI'):
+        try:
+            devices = prefs.get_devices_for_type(kind)
+        except Exception:
+            continue
+        if any(d.type == kind for d in devices):
+            prefs.compute_device_type = kind
+            for d in devices:
+                d.use = d.type == kind
+            print(f"Albos build: Cycles renders on {kind} devices")
+            break
+    prefs.albos_gpu_picked = True
+    bpy.context.preferences.is_dirty = True
+    return None
+
+
 def register():
     from bpy.utils import register_class
     from . import ui
@@ -159,6 +185,10 @@ def register():
         register_class(cls)
 
     bpy.app.handlers.version_update.append(version_update.do_versions)
+
+    # Albos build: pick the graphics cards Cycles renders on, the first time the build starts.
+    if not bpy.app.background:
+        bpy.app.timers.register(pick_gpu_once, first_interval=1.0, persistent=True)
 
     cli_commands.append(bpy.utils.register_cli_command("maketx", maketx_command))
 
