@@ -32,7 +32,16 @@ BUILT_IN = __package__ == "physics_albos_smoke"
 
 
 def solver_exe():
-    return os.path.join(os.path.dirname(__file__), "bin", EXE_NAME)
+    path = os.path.join(os.path.dirname(__file__), "bin", EXE_NAME)
+    if os.name != "nt":
+        # macOS: copying or unzipping can lose the "this is a program" permission.
+        try:
+            mode = os.stat(path).st_mode
+            if not mode & 0o100:
+                os.chmod(path, mode | 0o755)
+        except OSError:
+            pass
+    return path
 
 
 def solver_env():

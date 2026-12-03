@@ -480,6 +480,11 @@ if(WITH_PYTHON)
     PATTERN "addons_core/bl_pkg/Makefile" EXCLUDE
     PATTERN "addons_core/bl_pkg/tests" EXCLUDE
     PATTERN "addons_core/bl_pkg/example_extension" EXCLUDE
+
+    # Albos build: the Pyro engine is a program, keep it runnable on macOS and Linux.
+    PATTERN "physics_albos_smoke/bin/albos_smoke"
+    PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE
+                WORLD_READ WORLD_EXECUTE
   )
 
   if(WITH_PYTHON_MODULE)
