@@ -137,15 +137,15 @@ cli_commands = []
 
 def pick_gpu_once():
     """Albos build: the first time the build starts, render on the graphics cards there are:
-    NVIDIA (OptiX), else AMD (HIP), else Intel (oneAPI), so AMD and Intel cards don't silently
-    fall back to the CPU. Done once: choices made in the preferences afterwards are kept."""
+    NVIDIA (OptiX), else AMD (HIP), else Intel (oneAPI), else Apple (Metal), so these GPUs don't
+    silently fall back to the CPU. Done once: choices made in the preferences afterwards are kept."""
     try:
         prefs = bpy.context.preferences.addons[__package__].preferences
     except (KeyError, AttributeError):
         return None
     if prefs.albos_gpu_picked:
         return None
-    for kind in ('OPTIX', 'HIP', 'ONEAPI'):
+    for kind in ('OPTIX', 'HIP', 'ONEAPI', 'METAL'):
         try:
             devices = prefs.get_devices_for_type(kind)
         except Exception:

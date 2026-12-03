@@ -1861,7 +1861,9 @@ class CyclesPreferences(bpy.types.AddonPreferences):
         name="MetalRT",
         description="MetalRT for ray tracing uses less memory for scenes which use curves extensively, and can give better "
                     "performance in specific cases",
-        default='AUTO',
+        # Albos build: Off, because MetalRT renders flat-faced glass grainy and too bright
+        # compared to the CPU (same in official Blender 5.1.2). "Auto" turns it on on M3 and newer.
+        default='OFF',
         items=(
             ('OFF', "Off", "Disable MetalRT (uses BVH2 layout for intersection queries)"),
             ('ON', "On", "Enable MetalRT for intersection queries"),
