@@ -218,6 +218,9 @@ static void add_own_transform_dependencies(const bNodeTree &tree, EvalDependenci
 
   needs_own_transform |= has_enabled_nodes_of_type(tree, "GeometryNodeSelfObject"_ustr);
   needs_own_transform |= has_enabled_nodes_of_type(tree, "GeometryNodeDeformCurvesOnSurface"_ustr);
+  /* Albos build: these follow the object's own movement too. */
+  needs_own_transform |= has_enabled_nodes_of_type(tree, "GeometryNodeComputeVelocity"_ustr);
+  needs_own_transform |= has_enabled_nodes_of_type(tree, "GeometryNodeTrail"_ustr);
 
   for (const bNode *node : tree.nodes_by_type("GeometryNodeCollectionInfo"_ustr)) {
     if (node->is_muted()) {
@@ -269,6 +272,9 @@ static void gather_geometry_nodes_eval_dependencies(
   deps.needs_scene_render_params |= needs_scene_render_params(ntree);
   deps.time_dependent |= has_enabled_nodes_of_type(ntree, "GeometryNodeSimulationInput"_ustr) ||
                          has_enabled_nodes_of_type(ntree, "GeometryNodeInputSceneTime"_ustr) ||
+                         /* Albos build: they remember earlier frames. */
+                         has_enabled_nodes_of_type(ntree, "GeometryNodeComputeVelocity"_ustr) ||
+                         has_enabled_nodes_of_type(ntree, "GeometryNodeTrail"_ustr) ||
                          has_enabled_nodes_of_type(ntree, "CompositorNodeSceneTime"_ustr) ||
                          has_enabled_nodes_of_type(ntree, "CompositorNodeTime"_ustr) ||
                          has_enabled_nodes_of_type(ntree, "CompositorNodeTrackPos"_ustr) ||

@@ -16,7 +16,7 @@ import bpy
 from bpy.props import StringProperty
 from bpy.types import Menu, Operator
 
-VERSION = 4  # Raise when a group changes: files then get the new one.
+VERSION = 5  # Raise when a group changes: files then get the new one.
 _KEY = "albos_force"  # The group's name, stored on it (kept from the first version).
 _VERSION_KEY = "albos_force_version"
 
@@ -363,9 +363,11 @@ EMISSION = ("Single Frame", "Frame Range", "Continuous")
 
 
 def build_source(tree):
-    tree.description = ("Makes new particles from a mesh (its surface or inside) or from points. Join them "
-                        "with the particles in the Simulation Zone (Join Geometry), before the Particle Solver")
-    _socket(tree, "Source", 'NodeSocketGeometry', "The mesh or points to make particles from")
+    tree.description = ("Makes particles from a mesh (its surface or inside) or from points, and adds them "
+                        "to the particles so far. Use it inside the Simulation Zone, before the Particle Solver")
+    _socket(tree, "Simulation", 'NodeSocketGeometry', "The particles so far: connect the Simulation Input's "
+            "Geometry")
+    _socket(tree, "Input", 'NodeSocketGeometry', "The mesh or points to make particles from")
     _socket(tree, "Emit From", 'NodeSocketMenu', "Surface: on the mesh's faces. Volume: inside the (closed) "
             "mesh. Points: one particle on each point or vertex")
     _socket(tree, "Radius", 'NodeSocketFloat', "Size of the new particles", default=0.02, lo=0.0,
@@ -406,8 +408,8 @@ def build_source(tree):
             "surface when emitting from it)", default=False, panel=p)
     _socket(tree, "Relax Iterations", 'NodeSocketInt', "More spreads them out more evenly, but is slower",
             default=10, lo=1, hi=100, panel=p)
-    _socket(tree, "Particles", 'NodeSocketGeometry', "The new particles (only on frames that emit): join them "
-            "with the Simulation Zone's particles", in_out='OUTPUT')
+    _socket(tree, "Particles", 'NodeSocketGeometry', "The particles so far plus the new ones: connect to the "
+            "Particle Solver", in_out='OUTPUT')
 
     b = _Tree(tree)
 
@@ -430,7 +432,7 @@ def build_source(tree):
     b.frame("Source")
     G = b.inp(-14, 0)
     source = b.node("GeometryNodeRealizeInstances", -13, 0)
-    b.set(source.inputs["Geometry"], G["Source"])
+    b.set(source.inputs["Geometry"], G["Input"])
     src = source.outputs[0]
     diameter = b.math('MULTIPLY', G["Radius"], 2.0, -13, 1, label="Diameter")
 
@@ -558,19 +560,32 @@ def build_source(tree):
                      G["Lifetime Randomness"], 16, 12)
     lifetime = b.math('MULTIPLY', G["Lifetime"], b.math('SUBTRACT', 1.0, shorter, 16, 11), 17, 11, label="Lifetime")
     with_life = b.store(with_age, "lifetime", 'FLOAT', lifetime, 17, 3)
-    # A random id each, so every particle keeps its own (without needing the particles so far).
-    new_id = b.random('INT', 0, 2147483647, b.math('ADD', seed, 4.0, 16, 14), 17, 14, label="Random Id")
+    # Ids carry on from the highest one so far, so every particle keeps its own.
+    last_id = b.node("GeometryNodeAttributeStatistic", 16, 14, data_type='FLOAT', domain='POINT',
+                     label="Highest Id So Far")
+    b.set(last_id.inputs["Geometry"], G["Simulation"])
+    b.set(last_id.inputs["Attribute"], b.attribute("id", 'INT', 15, 15))
+    index = b.node("GeometryNodeInputIndex", 16, 16).outputs[0]
+    new_id = b.math('ADD', b.math('ADD', last_id.outputs["Max"], 1.0, 17, 14), index, 18, 14, label="New Id")
     with_id = b.store(with_life, "id", 'INT', new_id, 18, 3)
+
+    # ---- Together (the Particle Solver ages them and removes the ones past their lifetime) ----
+    b.frame("Old and New Together")
+    G = b.inp(20, -2)
+    join = b.node("GeometryNodeJoinGeometry", 20, 0)
+    b.set(join.inputs[0], G["Simulation"])
+    b.set(join.inputs[0], with_id)
     b.parent = None
     go = b.node("NodeGroupOutput", 22, 0)
-    b.set(go.inputs["Particles"], with_id)
+    b.set(go.inputs["Particles"], join.outputs[0])
     b.finish()
     from physics_albos_smoke.burst import _layout
     _layout(tree, [["When to Emit", "Source"],
                    ["Emit From Surface", "Emit From Volume", "Emit From Points"],
                    ["New Particles"],
                    ["Merge by Distance", "Relax (Spread Apart)"],
-                   ["New Particle Attributes"]], go)
+                   ["New Particle Attributes"],
+                   ["Old and New Together"]], go)
 
     _menu_default(tree, "Emit From", "Surface")
     _menu_default(tree, "Emission", "Single Frame")
@@ -590,6 +605,8 @@ FORCES = (
 )
 _BUILDERS = {name: build for name, build, _icon in FORCES}
 _BUILDERS["Particle Source"] = build_source
+# Inputs renamed in a newer version (old name: new name), so files keep their links and values.
+_RENAMED = {"Particle Source": {"Source": "Input"}}
 TOOLTIPS = {
     "Gravity Force": "Pulls every particle the same way, like the Earth does",
     "Wind Force": "Pushes every particle one way",
@@ -631,7 +648,7 @@ def _build(tree, name):
         _BUILDERS[name](scratch)
         if _interface_signature(tree) != _interface_signature(scratch):
             from physics_albos_smoke.burst import keep_users
-            restore = keep_users(tree)
+            restore = keep_users(tree, _RENAMED.get(name, {}))
             tree.interface.clear()
             tree.nodes.clear()
             _BUILDERS[name](tree)

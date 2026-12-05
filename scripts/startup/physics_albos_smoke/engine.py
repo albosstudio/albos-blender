@@ -646,8 +646,8 @@ def point_info(ob, depsgraph):
 
 def evaluate_points(ob, depsgraph):
     """Points source: positions, velocities (the "velocity" attribute, m/s), radii (the "radius"
-    attribute, or Particle Size), trail starts (Trail Length frames back along the velocity), and
-    the per-point values the points have attributes for."""
+    attribute, or Particle Size), trail starts (a point's "trail_start" when it has one, else the
+    point itself), and the per-point values the points have attributes for."""
     p = ob.albos_pyro
     geo, data, n = _evaluated_points(ob, depsgraph)
     empty = np.zeros((0, 3), np.float32)
@@ -671,16 +671,15 @@ def evaluate_points(ob, depsgraph):
         arr = _point_attribute(attrs, name, n)
         if arr is not None and arr.ndim == (2 if name == "color" else 1):
             values[name] = arr
-    # Trails: back along the velocity, or towards each point's own "trail_start" (where it was a
-    # frame ago, which a Pyro Burst Source gives: its velocity is the push the smoke gets, which
-    # can be much more than the points' real motion).
+    # No Trail Length for points (use the Trail node in Geometry Nodes for trails). Points with a
+    # "trail_start" (where they were a frame ago, which a Pyro Burst Source gives) still emit
+    # along the way from there, so fast points leave smoke all along, not in separate puffs.
     start = _point_attribute(attrs, "trail_start", n)
     del geo
     if start is not None and start.ndim == 2:
-        start = start @ m[:3, :3].T + m[:3, 3]
-        tails = loc + (start - loc) * p.trail_length
+        tails = start @ m[:3, :3].T + m[:3, 3]
     else:
-        tails = loc - vel * (p.trail_length / scene_fps(depsgraph.scene))
+        tails = loc.copy()
 
     def f32(a):
         return np.ascontiguousarray(a, dtype=np.float32)

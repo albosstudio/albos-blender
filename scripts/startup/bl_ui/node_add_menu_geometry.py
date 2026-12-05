@@ -636,6 +636,8 @@ class NODE_MT_gn_point_base(node_add_menu.NodeMenu):
         self.node_operator(layout, "GeometryNodeDistributePointsOnFaces")
         layout.separator()
         self.node_operator(layout, "GeometryNodePoints")
+        self.node_operator(layout, "GeometryNodeComputeVelocity")
+        self.node_operator(layout, "GeometryNodeTrail")
         self.node_operator(layout, "GeometryNodePointsToCurves")
         self.node_operator(layout, "GeometryNodePointsToSDFGrid")
         self.node_operator(layout, "GeometryNodePointsToVertices")
@@ -657,6 +659,9 @@ class NODE_MT_gn_simulation_base(node_add_menu.NodeMenu):
             albos_particle_nodes.draw_simulation_menu(layout)
         self.node_operator(layout, "GeometryNodeParticleSolver")
         self.node_operator(layout, "GeometryNodeXPBDSolver")
+        layout.separator()
+        self.node_operator(layout, "GeometryNodeComputeVelocity")
+        self.node_operator(layout, "GeometryNodeTrail")
 
         self.draw_assets_for_catalog(layout, self.bl_label)
 

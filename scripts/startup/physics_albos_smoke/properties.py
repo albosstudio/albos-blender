@@ -436,7 +436,7 @@ class PyroObject(PropertyGroup):
                                  "(or point, when the points have no radius attribute)",
                                  default=0.05, min=0.0001, soft_max=1.0, subtype='DISTANCE', unit='LENGTH')
     trail_length: FloatProperty(
-        name="Trail Length", description="Particles (and points with a velocity attribute) emit along the path "
+        name="Trail Length", description="Particles emit along the path "
         "they travelled over this many frames (streaks instead of spots). 0 emits only at the particle", default=1.0, min=0.0, soft_max=4.0)
     subframes: IntProperty(
         name="Sampling Substeps", description="Extra emissions at in-between positions along the source's motion "

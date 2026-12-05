@@ -213,6 +213,8 @@ set(SRC
   nodes/node_geo_object_info.cc
   nodes/node_geo_offset_point_in_curve.cc
   nodes/node_geo_particle_solver.cc
+  nodes/node_geo_compute_velocity.cc
+  nodes/node_geo_trail.cc
   nodes/node_geo_points.cc
   nodes/node_geo_points_to_curves.cc
   nodes/node_geo_points_to_sdf_grid.cc
@@ -320,6 +322,7 @@ set(SRC
   node_geometry_util.cc
 
   node_geometry_util.hh
+  nodes/node_geo_albos_point_history.hh
 )
 
 set(LIB

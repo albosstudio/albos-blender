@@ -104,7 +104,6 @@ class PHYSICS_PT_albos_pyro(PyroPanel, Panel):
                 sub = col.column()
                 sub.active = "radius" not in found  # Points with a radius use it instead.
                 sub.prop(p, "particle_size", text="Point Size")
-                col.prop(p, "trail_length")
             else:
                 col.prop(p, "subframes")
             col.separator()

@@ -514,10 +514,12 @@ def _signature(tree):
     return [(i.in_out, i.socket_type, i.name) for i in tree.interface.items_tree if i.item_type == 'SOCKET']
 
 
-def keep_users(tree):
+def keep_users(tree, renames=None):
     """Before a group's inputs and outputs are remade (a newer version changed them): remembers
     what every node using the group had, by socket name (values and links), and returns a function
-    that puts it back on the remade sockets. Without it those nodes lose all their settings."""
+    that puts it back on the remade sockets. Without it those nodes lose all their settings.
+    renames: {old input name: new name} for inputs the newer version renamed."""
+    renames = renames or {}
     def value(s):
         if not hasattr(s, "default_value"):
             return None
@@ -530,7 +532,7 @@ def keep_users(tree):
                 continue
             ins = {}
             for s in node.inputs:
-                ins.setdefault(s.name, (s.type, value(s), [(l.from_node.name, l.from_socket.identifier)
+                ins.setdefault(renames.get(s.name, s.name), (s.type, value(s), [(l.from_node.name, l.from_socket.identifier)
                                                            for l in s.links]))
             outs = {}
             for s in node.outputs:

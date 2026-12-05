@@ -10803,6 +10803,8 @@ static void rna_def_nodes(BlenderRNA *brna)
   define("GeometryNode", "GeometryNodeRaycast");
   define("GeometryNode", "GeometryNodeRealizeInstances");
   define("GeometryNode", "GeometryNodeParticleSolver");
+  define("GeometryNode", "GeometryNodeComputeVelocity");
+  define("GeometryNode", "GeometryNodeTrail");
   define("GeometryNode", "GeometryNodeRemesh");
   define("GeometryNode", "GeometryNodeRemoveAttribute");
   define("GeometryNode", "GeometryNodeRenameAttribute");

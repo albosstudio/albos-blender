@@ -49,7 +49,7 @@ static void node_declare(NodeDeclarationBuilder &b)
         .min(0.0f)
         .description("Speeds the simulation up or slows it down (0.5 is slow motion)");
     panel.add_input<decl::Int>("Substeps"_ustr)
-        .default_value(8)
+        .default_value(1)
         .min(1)
         .max(1000)
         .description("Steps per frame. More steps make piles stiffer and fast particles more "
@@ -80,24 +80,30 @@ static void node_declare(NodeDeclarationBuilder &b)
         .description("Acceleration for each particle: connect Gravity Force and other force "
                      "nodes here, added together with Combine Forces (evaluated once per frame)");
     panel.add_input<decl::Float>("Air Resistance"_ustr)
-        .default_value(0.0f)
+        .default_value(1.0f)
         .min(0.0f)
         .description("How quickly the air slows the particles down. With a force pushing them, "
                      "particles settle at a top speed (the force divided by this)");
   }
   {
-    auto &panel = b.add_panel("Particle Collisions"_ustr).default_closed(true);
-    panel.add_input<decl::Bool>("Self Collision"_ustr)
-        .default_value(true)
-        .description("Particles bump into each other instead of passing through");
+    /* Albos build: "Grains" (was Particle Collisions), off by default. The toggle keeps the
+     * "Self Collision" identifier so older files keep their setting. */
+    auto &panel = b.add_panel("Grains"_ustr).default_closed(true);
+    panel.add_input<decl::Bool>("Grains"_ustr, "Self Collision"_ustr)
+        .default_value(false)
+        .panel_toggle()
+        .description("Particles bump into each other instead of passing through, and pile up "
+                     "like sand or grains");
     panel.add_input<decl::Float>("Friction"_ustr)
-        .default_value(0.5f)
+        .default_value(0.0f)
         .min(0.0f)
+        .usage_by_panel_toggle()
         .description("How much particles slow each other down when they slide past each other. "
                      "Low flows like sugar, high piles up steeply like wet sand");
     panel.add_input<decl::Float>("Static Friction"_ustr)
-        .default_value(0.6f)
+        .default_value(0.0f)
         .min(0.0f)
+        .usage_by_panel_toggle()
         .description("Particles that are only gently pushed sideways don't slide at all (resting "
                      "piles stay put). Used when higher than Friction");
   }
@@ -148,13 +154,13 @@ static void node_declare(NodeDeclarationBuilder &b)
   {
     auto &panel = b.add_panel("Advanced"_ustr).default_closed(true);
     panel.add_input<decl::Int>("Constraint Iterations"_ustr)
-        .default_value(10)
+        .default_value(4)
         .min(1)
         .max(100)
         .description("Collision passes per step. More passes pack particles tighter and make "
                      "tall piles squash less, but take longer");
     panel.add_input<decl::Float>("Max Speed"_ustr)
-        .default_value(50.0f)
+        .default_value(100.0f)
         .min(0.0f)
         .subtype(PROP_VELOCITY)
         .description("No particle goes faster than this, so nothing can explode. 0 for no limit");

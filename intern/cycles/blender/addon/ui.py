@@ -2768,7 +2768,9 @@ def register():
         panel.COMPAT_ENGINES.add('CYCLES')
 
     for cls in classes:
-        register_class(cls)
+        # Albos build: an add-on that hid a panel by unregistering it may have put it back.
+        if not cls.is_registered:
+            register_class(cls)
 
 
 def unregister():
@@ -2782,4 +2784,7 @@ def unregister():
             panel.COMPAT_ENGINES.remove('CYCLES')
 
     for cls in classes:
-        unregister_class(cls)
+        # Albos build: another add-on may have unregistered one of these panels to hide it.
+        # Skip it, or Cycles stops half switched off (Load Factory Settings then breaks the UI).
+        if cls.is_registered:
+            unregister_class(cls)
